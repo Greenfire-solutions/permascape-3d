@@ -15,6 +15,8 @@ the built-in AI designer, can draw a whole first design or answer questions abou
 - **Design** (the 3D land). Tool rail on the left, grouped the way a designer works:
   Select, Water, Shape, Plan, Plants, Build. Each group opens a labelled flyout with a
   keyboard key for the common tools (V, M, C, K, W, Z, S, F, P, G, H, B).
+  Copy and paste anything you select (Ctrl or ⌘ C, X, V): the copy lands where you point
+  on the ground, and a pasted pond or swale digs itself in. Ctrl or ⌘ D duplicates in place.
 - **Inspector** on the right with tabs: Inspect (the selection, tool options, a step-by-step
   card that carries the live review score and its top warnings, and the design summary),
   Analyze (overlays including the soil map, sectors, wind rose), Site (land, climate, soil,

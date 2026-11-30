@@ -403,7 +403,60 @@ export default function App() {
     setSel(null);
   };
 
-  const countOf = (type: ObjectType) => objects.filter((o) => o.type === type).length + 1;
+  // ---------------------------------------------------------------- copy and paste
+  // An in-app clipboard: one object or feature, pasted where the pointer is on the ground
+  // (or stepped 2 m along when the pointer is off the land). Each paste is one undo step.
+  const clipboard = useRef<{ kind: 'object'; item: SiteObject } | { kind: 'feature'; item: Feature } | null>(null);
+  const pasteStep = useRef(0);
+  const copyName = (n: string) => n.replace(/ copy$/, '') + ' copy';
+  const copySelection = (quiet = false) => {
+    if (selObject) clipboard.current = { kind: 'object', item: selObject };
+    else if (selFeature) {
+      if (selFeature.kind === 'boundary') { say('A site has one property line, so it cannot be copied.'); return false; }
+      if (selFeature.group === 'auto') { say('The measured sun and wind sectors follow the home, so they cannot be copied.'); return false; }
+      clipboard.current = { kind: 'feature', item: selFeature };
+    } else return false;
+    pasteStep.current = 0;
+    if (!quiet) say(`Copied ${clipboard.current.item.name}. Point at the ground and press ${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+'}V to paste.`);
+    return true;
+  };
+  const pasteClipboard = (atPointer = true) => {
+    const c = clipboard.current;
+    if (!c || !grid) return;
+    const half = grid.size / 2 - 0.3;
+    const clamp = (v: number) => Math.max(-half, Math.min(half, v));
+    const [ox, oy] = c.kind === 'object' ? [c.item.x, c.item.y] : centroid(c.item.points);
+    let dx: number, dy: number;
+    if (atPointer && hover) { dx = hover.x - ox; dy = hover.y - oy; }
+    else { pasteStep.current += 1; dx = 2 * pasteStep.current; dy = -2 * pasteStep.current; }
+    if (c.kind === 'object') {
+      const src = c.item;
+      const o: SiteObject = { ...src, id: uid(), name: copyName(src.name), x: clamp(src.x + dx), y: clamp(src.y + dy), events: [], status: src.status === 'existing' ? 'proposed' : src.status };
+      const patch: Partial<DesignState> = {};
+      if (o.type === 'pond') {
+        const dug = digPond(grid, o.x, o.y, o.radius ?? opts.pondR, o.depth ?? opts.pondDepth);
+        o.waterLevel = dug.level; patch.heights = dug.heights;
+      }
+      commit({ ...patch, objects: [...objects, o] });
+      setSel({ kind: 'object', id: o.id });
+    } else {
+      const src = c.item;
+      const f: Feature = { ...src, id: uid(), name: copyName(src.name), group: undefined, points: src.points.map(([x, y]) => [clamp(x + dx), clamp(y + dy)] as [number, number]) };
+      if (f.status === 'existing') f.status = 'proposed';
+      const patch: Partial<DesignState> = {};
+      if (f.kind === 'swale' || f.kind === 'berm') {
+        const r = applyEarthwork(grid, f.points, f.kind, { ...earthworkOpts(), ...(f.kind === 'swale' ? { swaleWidth: f.width ?? opts.swaleWidth, swaleDepth: f.depth ?? opts.swaleDepth } : { bermWidth: f.width ?? opts.bermWidth, bermHeight: f.height ?? opts.bermHeight }) });
+        if (r) patch.heights = r.heights;
+        if (f.kind === 'swale') say('Pasted the swale. Check it still follows the contour where it landed.');
+      }
+      commit({ ...patch, features: [...features, f] });
+      setSel({ kind: 'feature', id: f.id });
+    }
+    setToolState('select'); setTab('inspect');
+  };
+  const duplicateSelection = () => { if (copySelection(true)) pasteClipboard(false); };
+
+  const countOf =(type: ObjectType) => objects.filter((o) => o.type === type).length + 1;
 
   const placeObject = (type: ObjectType, x: number, y: number) => {
     if (!grid) return;
@@ -748,6 +801,13 @@ export default function App() {
       if (typing) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !window.getSelection()?.toString()) {
+        const k = e.key.toLowerCase();
+        if (k === 'c' && sel) { if (copySelection()) e.preventDefault(); return; }
+        if (k === 'x' && sel) { if (copySelection(true)) { e.preventDefault(); deleteSelection(); say('Cut. Point at the ground and paste it back where you want it.'); } return; }
+        if (k === 'v' && clipboard.current) { e.preventDefault(); pasteClipboard(); return; }
+        if (k === 'd' && sel) { e.preventDefault(); duplicateSelection(); return; }
+      }
       if (e.key === 'Escape' && guide) { setGuide(null); return; }
       if (e.key === 'Escape' && (workspace || permie || report !== null)) { setWorkspace(null); setPermie(false); setAiPreview(null); setReport(null); return; }
       if (e.key === 'Escape') { setMeasure([]); setZoneDraft([]); setSel(null); return; }
@@ -1313,9 +1373,9 @@ export default function App() {
                 {tab === 'inspect' && (
                   <>
                     {selObject && <ObjectPanel sc={siteClimate} o={selObject} onChange={(p) => updateObject(selObject.id, p)} onDelete={deleteSelection} catchment={catchment} issues={issuesFor(selObject.id)}
-                      onDuplicate={() => { const c = { ...selObject, id: uid(), name: selObject.name + ' copy', x: selObject.x + 2, y: selObject.y - 2, events: [] }; commit({ objects: [...objects, c] }); setSel({ kind: 'object', id: c.id }); }}
+                      onDuplicate={duplicateSelection}
                       site={site} units={units} ctx={modelCtx} viewDay={viewDay} />}
-                    {selFeature && <FeaturePanel f={selFeature} onChange={(p) => updateFeature(selFeature.id, p)} onDelete={deleteSelection} units={units} onGuide={selFeature.kind === 'zone' ? () => setGuide(selFeature.id) : undefined} hasClimate={!!siteClimate} />}
+                    {selFeature && <FeaturePanel f={selFeature} onChange={(p) => updateFeature(selFeature.id, p)} onDelete={deleteSelection} onDuplicate={selFeature.kind === 'boundary' || selFeature.group === 'auto' ? undefined : duplicateSelection} units={units} onGuide={selFeature.kind === 'zone' ? () => setGuide(selFeature.id) : undefined} hasClimate={!!siteClimate} />}
                     <ToolPanel tool={tool} o={opts} set={setOpts} water={water} setWater={setWater} units={units} site={site} grid={grid} fit={fit} present={presentIds} onImportBoundary={() => boundaryInput.current?.click()} />
                     {!selObject && !selFeature && tool === 'select' && (
                       <>

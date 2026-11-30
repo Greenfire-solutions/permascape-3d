@@ -218,6 +218,25 @@ try {
   await clickSel("button[title^='Redo']"); await sleep(150);
   check('redo brings it back', (await state()).objects.length === n0 + 1);
 
+  console.log('\n== copy and paste ==');
+  {
+    const key = async (k) => { for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, code: 'Key' + k.toUpperCase(), modifiers: 2 }); await sleep(200); };
+    const placed = (await state()).objects.at(-1);
+    check('the placed building is selected', (await state()).sel?.id === placed.id);
+    await key('c');
+    const p = await screen(-20, -30); await mouse('mouseMoved', p.x, p.y, { buttons: 0 }); await sleep(250);
+    await key('v');
+    let st = await state(); const pasted = st.objects.at(-1);
+    check('Ctrl+V pastes a copy where the pointer is', st.objects.length === n0 + 2 && pasted.id !== placed.id && pasted.type === placed.type && Math.hypot(pasted.x + 20, pasted.y + 30) < 3, `at ${pasted.x?.toFixed(1)}, ${pasted.y?.toFixed(1)}`);
+    check('the copy is selected', st.sel?.id === pasted.id);
+    await key('d');
+    st = await state();
+    check('Ctrl+D duplicates it beside itself', st.objects.length === n0 + 3 && Math.abs(st.objects.at(-1).x - pasted.x - 2) < 0.01);
+    await clickSel("button[title^='Undo']"); await sleep(150);
+    await clickSel("button[title^='Undo']"); await sleep(150);
+    check('each paste is one undo step', (await state()).objects.length === n0 + 1);
+  }
+
   console.log('\n== analysis overlays ==');
   await clickSel('[data-tab=analyze]'); await sleep(200);
   for (const label of ['Slope', 'Aspect (facing)', 'Elevation']) { await clickText('button', label); await sleep(300); }

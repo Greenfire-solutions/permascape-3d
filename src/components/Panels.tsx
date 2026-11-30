@@ -453,13 +453,13 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
         <Btn className="flex-1" onClick={onDuplicate}><Copy size={13} /> Duplicate</Btn>
         <Btn kind="danger" className="flex-1" onClick={onDelete}><Trash2 size={13} /> Delete</Btn>
       </div>
-      <p className="text-[11px] text-zinc-600">Drag it on the map with the Select tool to move it. Delete key removes it.</p>
+      <p className="text-[11px] text-zinc-600">Drag it on the map with the Select tool to move it. Ctrl or ⌘ C and V copy it to where you point, D duplicates, Delete removes it.</p>
     </SidebarPanel>
   );
 }
 
 // ------------------------------------------------------------------ selected feature
-export function FeaturePanel({ f, onChange, onDelete, units, onGuide, hasClimate }: { f: Feature; onChange: (p: Partial<Feature>) => void; onDelete: () => void; units: Units; onGuide?: () => void; hasClimate?: boolean }) {
+export function FeaturePanel({ f, onChange, onDelete, onDuplicate, units, onGuide, hasClimate }: { f: Feature; onChange: (p: Partial<Feature>) => void; onDelete: () => void; onDuplicate?: () => void; units: Units; onGuide?: () => void; hasClimate?: boolean }) {
   const len = polylineLength(f.points);
   const title = { path: 'Path', zone: 'Zone', swale: 'Swale', berm: 'Berm', fence: 'Fence', keyline: 'Keyline', sector: 'Sector', paddock: 'Paddock', boundary: 'Property line' }[f.kind];
   return (
@@ -526,7 +526,10 @@ export function FeaturePanel({ f, onChange, onDelete, units, onGuide, hasClimate
         );
       })()}
       <Field label="Notes"><textarea value={f.notes || ''} onChange={(e) => onChange({ notes: e.target.value })} rows={2} className={inputCls} /></Field>
-      <Btn kind="danger" className="w-full" onClick={onDelete}><Trash2 size={13} /> Delete</Btn>
+      <div className="flex gap-2">
+        {onDuplicate && <Btn className="flex-1" onClick={onDuplicate} title="Duplicate (Ctrl/⌘ D). Ctrl/⌘ C and V paste it where you point."><Copy size={13} /> Duplicate</Btn>}
+        <Btn kind="danger" className="flex-1" onClick={onDelete}><Trash2 size={13} /> Delete</Btn>
+      </div>
     </SidebarPanel>
   );
 }
