@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, Search, CheckCircle2, AlertTriangle, XCircle, Info, TreePine, Sprout, LayoutGrid, Loader2, Leaf, MapPin, CalendarDays, Thermometer } from 'lucide-react';
 import type { Feature, Site } from '../lib/types';
-import { LIBRARY, CATEGORY_NAMES, Category, Species } from '../lib/library';
+import { CATEGORY_NAMES, Category, Species } from '../lib/library';
+import { useActiveSpecies } from './useLibrary';
 import { advise, Advice, SiteClimate, ZoneConditions, rangesText, doyLabel, Range, jobsBetween } from '../lib/advisor';
 import { ZONES } from '../lib/zoneInfo';
 import { ZONE_COLORS, ZONE_NAMES } from '../lib/mapTexture';
@@ -110,11 +111,12 @@ export default function ZoneGuide({ zone, site, sc, zc, measuring, units, viewDa
   const [showNo, setShowNo] = useState(false);
   const [thisMonth, setThisMonth] = useState(false);
   useEffect(() => { setCat('all'); }, [n]);
+  const species = useActiveSpecies();
 
   const advice = useMemo(() => {
     if (!sc || n === 5) return [] as Advice[];
-    return LIBRARY.filter((p) => p.pz.includes(n)).map((p) => advise(p, sc, zc, n, site.soil));
-  }, [sc, zc, n, site.soil]);
+    return species.filter((p) => p.pz.includes(n)).map((p) => advise(p, sc, zc, n, site.soil));
+  }, [sc, zc, n, site.soil, species]);
 
   const today = Math.floor((Date.UTC(2023, viewDate.getMonth(), viewDate.getDate()) - Date.UTC(2023, 0, 1)) / 86400000) + 1;
   const monthStart = MONTH_START[viewDate.getMonth()], monthEnd = viewDate.getMonth() === 11 ? 365 : MONTH_START[viewDate.getMonth() + 1] - 1;

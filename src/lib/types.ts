@@ -188,6 +188,8 @@ export interface Settings {
   units: 'metric' | 'imperial';
   layers: Record<LayerId, boolean>;
   phaseShown?: number; // show the design as built up to this year (3 shows everything)
+  /** plant packs switched on (the core library is always on); older projects have none */
+  plantPacks?: string[];
 }
 
 export type LayerId = 'plants' | 'structures' | 'gardens' | 'water' | 'paths' | 'zones' | 'earthworks' | 'sectors' | 'existing' | 'hazards';

@@ -32,6 +32,7 @@ const SOUTHERN_S_AMERICA = box(-56, -17, -76, -53), HAWAII = box(18, 23, -161, -
 const PACIFIC_ISLANDS: Where = (la, lo) => Math.abs(la) < 25 && (lo > 150 || lo < -140);
 const E_AFRICA = box(-12, 16, 30, 52), INDIA = box(6, 35, 68, 92);
 const US_CANADA = box(24, 60, -140, -52), PACIFIC_NW = box(37, 55, -130, -115);
+const EUROPE = box(35, 72, -25, 45);
 const AMERICAS: Where = (_la, lo) => lo < -30 && lo > -170;
 
 /**
@@ -57,6 +58,12 @@ export const INVASIVE: Record<string, { level: 'warn' | 'tip'; text: string; whe
   willow: { level: 'warn', text: 'Willows are declared weeds along waterways here: they choke streams and spread from broken twigs. Use a local riparian tree instead.', where: any(AUSTRALIA, NZ, S_AFRICA) },
   honeylocust: { level: 'warn', text: 'Honey locust is a declared weed here: thorny thickets along creeks and in pasture. If you must plant it, use a thornless, seedless variety.', where: any(AUSTRALIA, S_AFRICA) },
   guava: { level: 'warn', text: 'Strawberry and common guava are among the worst invaders of island forests. Pick every fruit so birds and pigs do not spread the seed, or choose a local fruit tree.', where: any(HAWAII, PACIFIC_ISLANDS) },
+  broom: { level: 'warn', text: 'Common broom is a declared weed here: it seeds into pasture and bush and the seed lasts decades in the soil. Use a native nitrogen fixer instead.', where: any(AUSTRALIA, NZ, PACIFIC_NW, SOUTHERN_S_AMERICA) },
+  norwaymaple: { level: 'tip', text: 'Norway maple is listed invasive here: it seeds into woods and shades out native seedlings. A native maple gives the same shade.', where: US_CANADA },
+  holly: { level: 'tip', text: 'English holly is listed invasive here, where birds carry it into the forest. Use a native evergreen.', where: PACIFIC_NW },
+  ivy: { level: 'tip', text: 'English ivy is listed invasive here: it smothers the forest floor and climbs trees. Use a native climber.', where: any(PACIFIC_NW, AUSTRALIA) },
+  lupin: { level: 'tip', text: 'Garden lupin is listed invasive here: it spreads along rivers and roadsides. Deadhead it before it sets seed.', where: NZ },
+  cherrylaurel: { level: 'tip', text: 'Cherry laurel seeds into woods from gardens and is spreading as an invasive in Central and Western Europe. Cut it after flowering so birds cannot spread the berries.', where: EUROPE },
   tithonia: { level: 'tip', text: 'Tithonia seeds and spreads into roadsides and pasture and is listed as a weed here. Cut it before it sets seed and keep it inside the garden.', where: any(AUSTRALIA, S_AFRICA, PACIFIC_ISLANDS, HAWAII, E_AFRICA) },
   douglasfir: { level: 'tip', text: 'Douglas fir spreads as a wilding conifer here, seeding into tussock and native bush. Plant it only where seedlings can be pulled each year.', where: any(NZ, SOUTHERN_S_AMERICA) },
 };

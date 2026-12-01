@@ -23,8 +23,14 @@ the built-in AI designer, can draw a whole first design or answer questions abou
   existing conditions), Tasks (the season watch, this month's jobs grouped by plant kind, the
   journal), Layers (your own pictures under the design, and "show the design as built by
   year 1, 2 or 3").
-- **Plants**: the 206-plant library, each judged against your climate, with search, layer and
+- **Plants**: the 209-plant core library, each judged against your climate, with search, layer and
   function filters, the planting calendar for your land, and one-press Plant, Guild or Hedgerow.
+  **Plant packs** add more and are switched on per project (Plant library, "Plant packs"):
+  European trees, European hedgerow and wild shrubs, and common garden ornamentals, so trees
+  and hedges already on the land can be drawn as they are. A new project starts with the packs
+  of its region switched on. Only switched-on plants are offered in the pickers, the zone guide,
+  guild and hedgerow suggestions and to Permie; a plant already on the design keeps working
+  when its pack is switched off. Packs live in `src/lib/packs/`.
 - **Calendar**: the next twelve months of jobs from every plant and bed (formative pruning,
   tree guards, spillway walks), and a harvest calendar.
 - **Water**: month-by-month water budget. Reference evaporation by the FAO-56 Hargreaves method
@@ -219,8 +225,8 @@ measured wind, everything already placed, and the plant ids that grow here.
 
 ## Zone plant guide
 
-Draw a zone (0 to 5) and the guide opens on its own. It judges all 206 plants in
-`src/lib/library.ts` against this site and this zone, and gives dates for this exact place:
+Draw a zone (0 to 5) and the guide opens on its own. It judges every switched-on plant
+(`src/lib/library.ts` and the packs in `src/lib/packs/`) against this site and this zone, and gives dates for this exact place:
 
 - **Climate model** (`server/geo.mjs`, `src/lib/advisor.ts`): frost dates with a safe date
   (9 years in 10), winter chill hours, summer heat and growing degree days, wet seasons and the

@@ -3,7 +3,7 @@
 // list of proposed changes (from the AI designer or a review fix) to the design in one step.
 // Pure functions: everything here runs in node for the tests.
 import type { AiAction, DesignState, Feature, Site, SiteObject, Animal } from './types.ts';
-import { LIBRARY, LIBRARY_BY_ID, hasWarmLimit } from './library.ts';
+import { activeSpecies, LIBRARY_BY_ID, hasWarmLimit } from './library.ts';
 import { advise, buildSiteClimate } from './advisor.ts';
 import type { Species, Layer } from './library.ts';
 import type { Grid } from './terrain.ts';
@@ -79,7 +79,7 @@ export function guildSpecies(center: Species, zone: number | null, fit?: FitFn, 
   const used = new Set<string>([center.id]);
   const avoid = conflictsWith([center.id]);
   for (const r of GUILD_ROLES) {
-    const pool = LIBRARY.filter((s) => r.pick(s) && suits(s, zone, fit) && !weedHere(s.id, loc) && !avoid.has(s.id) && !used.has(s.id) && s.heightM < center.heightM * 0.8)
+    const pool = activeSpecies().filter((s) => r.pick(s) && suits(s, zone, fit) && !weedHere(s.id, loc) && !avoid.has(s.id) && !used.has(s.id) && s.heightM < center.heightM * 0.8)
       .sort((a, b) => rank(fit, a) - rank(fit, b) || b.functions.length - a.functions.length || a.heightM - b.heightM);
     if (!pool.length) continue;
     used.add(pool[0].id);
@@ -132,14 +132,14 @@ export function alongLine(points: [number, number][], spacing: number): [number,
 export function hedgeSpecies(zone: number | null, fit?: FitFn, presentIds: Iterable<string> = [], loc?: Loc) {
   const avoid = conflictsWith(presentIds);
   const ok = (s: Species) => s.life === 'perennial' && suits(s, zone, fit) && !avoid.has(s.id) && !INVASIVE_HEDGE.includes(s.id) && !weedHere(s.id, loc) && s.id !== 'redcedar'; // red cedar would rust any apples planted later
-  const wb = LIBRARY.filter((s) => ok(s) && has(s, 'windbreak', 'hedge'));
+  const wb = activeSpecies().filter((s) => ok(s) && has(s, 'windbreak', 'hedge'));
   const tall = wb.filter((s) => s.heightM >= 5).sort((a, b) => rank(fit, a) - rank(fit, b) || Number(has(b, 'nitrogen')) - Number(has(a, 'nitrogen')) || b.functions.length - a.functions.length);
-  const low = LIBRARY.filter((s) => ok(s) && s.layer === 'shrub' && (has(s, 'windbreak', 'hedge', 'nitrogen', 'wildlife') || s.category === 'berry'))
+  const low = activeSpecies().filter((s) => ok(s) && s.layer === 'shrub' && (has(s, 'windbreak', 'hedge', 'nitrogen', 'wildlife') || s.category === 'berry'))
     .sort((a, b) => rank(fit, a) - rank(fit, b) || Number(has(b, 'hedge', 'windbreak')) - Number(has(a, 'hedge', 'windbreak')) || b.functions.length - a.functions.length);
   return { tall: tall[0] ?? null, low: low[0] ?? null };
 }
-/** Never chosen automatically for a hedgerow: they spread past it. */
-const INVASIVE_HEDGE = ['timberbamboo', 'seabuckthorn', 'peashrub', 'blacklocust'];
+/** Never chosen automatically for a hedgerow: they spread past it, or poison stock that browse it. */
+const INVASIVE_HEDGE = ['timberbamboo', 'seabuckthorn', 'peashrub', 'blacklocust', 'cherrylaurel', 'yew', 'thuja', 'box'];
 
 /** A hedgerow: tall trees on the line, shrubs staggered a metre and a half to one side. */
 export function buildHedge(points: [number, number][], zone: number | null, tallId?: string, lowId?: string, fit?: FitFn, presentIds: Iterable<string> = [], loc?: Loc) {

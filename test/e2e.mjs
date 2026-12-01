@@ -358,6 +358,14 @@ try {
   console.log('\n== workspaces ==');
   await clickSel('[data-nav=Plants]');
   check('the plant library lists the plants', !!(await until(`document.querySelectorAll('[data-species]').length > 100`, 15000)));
+  check('a US site starts with only the core plants', !(await js(`!!document.querySelector('[data-species=norwayspruce]')`)));
+  await clickSel('[data-packs-button]');
+  await clickSel('[data-pack=eu-trees] input');
+  check('switching on a plant pack adds its plants', !!(await until(`!!document.querySelector('[data-species=norwayspruce]')`, 5000)));
+  await shot('08a-plant-packs');
+  await clickSel('[data-pack=eu-trees] input');
+  check('and switching it off takes them away again', !!(await until(`!document.querySelector('[data-species=norwayspruce]')`, 5000)));
+  await clickSel('[data-packs-button]');
   await clickSel('[data-species=apple]');
   check('a plant shows its calendar for this land', !!(await until(`!!document.querySelector('[data-plant-detail]') && document.querySelector('[data-plant-detail]').textContent.includes('On your land')`, 5000)));
   await shot('08-library');
