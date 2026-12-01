@@ -23,6 +23,7 @@ import type { WatchItem } from '../lib/season';
 import { CloudLightning, Snowflake, Map as MapIcon2 } from 'lucide-react';
 import { Compass, Fence, PawPrint, Rows3, Trees, TreeDeciduous } from 'lucide-react';
 import type { Animal, SectorType } from '../lib/types';
+import { ROOF_COLORS, type RoofPitch } from '../lib/types';
 import { EDITABLE_KINDS, RING_KINDS, editNodes, storedPoints, simplifyNodes } from '../lib/drawing';
 import { money, currency } from '../lib/money';
 
@@ -428,6 +429,29 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
           </div>
         );
       })()}
+      {o.type === 'building' && (
+        <div className="space-y-2" data-roof>
+          <Field label="Roof">
+            <Segmented value={o.roofStyle ?? 'gable'} onChange={(v) => onChange({ roofStyle: v })}
+              options={[{ id: 'gable', label: 'Gable', title: 'Two slopes meeting at a ridge' }, { id: 'shed', label: 'Single slope', title: 'One plane, high on one side' }, { id: 'flat', label: 'Flat' }]} />
+          </Field>
+          {(o.roofStyle ?? 'gable') !== 'flat' && (
+            <Field label="Roof pitch">
+              <Segmented value={o.roofPitch ?? 30} onChange={(v) => onChange({ roofPitch: v })}
+                options={([15, 30, 45] as RoofPitch[]).map((p) => ({ id: p, label: `${p}°` }))} />
+            </Field>
+          )}
+          <Field label="Roof colour">
+            <div className="flex flex-wrap gap-1.5">
+              {ROOF_COLORS.map((c) => {
+                const on = (o.roofColor || ROOF_COLORS[0].color) === c.color;
+                return <button key={c.color} title={c.name} aria-label={c.name} onClick={() => onChange({ roofColor: c.color })}
+                  className={`w-6 h-6 rounded-md border ${on ? 'ring-2 ring-emerald-400 border-transparent' : 'border-zinc-700 hover:border-zinc-400'}`} style={{ background: c.color }} />;
+              })}
+            </div>
+          </Field>
+        </div>
+      )}
       {o.type === 'tank' && <Slider label="Capacity" value={o.capacityL ?? 10000} min={1000} max={100000} step={500} onChange={(v) => onChange({ capacityL: v })} display={fmtWater(o.capacityL ?? 10000, units)} />}
       {o.type === 'pond' && <div className="text-xs text-zinc-400">Radius {L(o.radius ?? 5)}, depth {L(o.depth ?? 1.5)}, holds about {fmtWater(Math.PI * (o.radius ?? 5) ** 2 * (o.depth ?? 1.5) * 500, units)}. Water surface {L(site.base + (o.waterLevel ?? 0))} above sea level.</div>}
       {o.type === 'pond' && catchment && (catchment === 'working' ? <div className="text-xs text-zinc-500">Working out what drains to it...</div> : (
@@ -441,7 +465,7 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
       {o.type !== 'pond' && <Slider label="Rotation" value={o.rotation || 0} min={0} max={359} onChange={(v) => onChange({ rotation: v })} display={`${o.rotation || 0}°`} />}
       {o.type !== 'pond' && <Slider label="Scale" value={o.scale} min={0.2} max={4} step={0.05} onChange={(v) => onChange({ scale: v })} display={`${o.scale.toFixed(2)}x`} />}
       {o.type !== 'plant' && o.type !== 'pond' && (
-        <Field label="Colour"><input type="color" value={o.color || '#e7e2d6'} onChange={(e) => onChange({ color: e.target.value })} className="w-full h-7 rounded cursor-pointer bg-transparent" /></Field>
+        <Field label={o.type === 'building' ? 'Wall colour' : 'Colour'}><input type="color" value={o.color || '#e7e2d6'} onChange={(e) => onChange({ color: e.target.value })} className="w-full h-7 rounded cursor-pointer bg-transparent" /></Field>
       )}
       <Field label="Notes"><textarea value={o.notes || ''} onChange={(e) => onChange({ notes: e.target.value })} rows={2} className={inputCls} /></Field>
 

@@ -1,8 +1,8 @@
 // Stylised low-poly models for every placeable thing. Geometries and materials are shared,
 // so a site with hundreds of trees stays cheap.
 import * as THREE from 'three';
-import type { SiteObject } from './types';
-import { SPECIES_BY_ID, growthFraction, leafState, seasonalMonth, Species } from './plants';
+import type { SiteObject } from './types.ts';
+import { SPECIES_BY_ID, growthFraction, leafState, seasonalMonth, type Species } from './plants.ts';
 
 const geo = {
   trunk: new THREE.CylinderGeometry(0.35, 0.5, 1, 7).translate(0, 0.5, 0),
@@ -165,18 +165,57 @@ function addFruitAndBloom(o: SiteObject, sp: Species, g: THREE.Group, nMonth: nu
   }
 }
 
+/** How far the roof rises above the walls: a gable peaks over the middle, a single slope climbs the full width. */
+export function roofRise(o: SiteObject) {
+  const style = o.roofStyle ?? 'gable';
+  if (style === 'flat') return 0.25;
+  const w = o.width ?? 6, t = Math.tan(((o.roofPitch ?? 30) * Math.PI) / 180);
+  return style === 'shed' ? w * t : (w / 2) * t;
+}
+
+// The roof runs along the building's length (z). The gable ends or the high side wall are wall
+// coloured, then the roof itself is a slab with a short overhang.
+function addRoof(o: SiteObject, g: THREE.Group, w: number, d: number, h: number, wall: THREE.Material) {
+  const style = o.roofStyle ?? 'gable';
+  const roofMat = mat(o.roofColor || '#7c3f2c');
+  const ov = 0.3, t = 0.15, len = d + 2 * ov;
+  if (style === 'flat') {
+    g.add(part(geo.box, roofMat, w + 2 * ov, 0.25, len, 0, h, 0));
+    return;
+  }
+  const th = ((o.roofPitch ?? 30) * Math.PI) / 180, tan = Math.tan(th);
+  const rise = roofRise(o);
+  const shape = new THREE.Shape();
+  if (style === 'gable') { shape.moveTo(-w / 2, 0); shape.lineTo(w / 2, 0); shape.lineTo(0, rise); }
+  else { shape.moveTo(-w / 2, 0); shape.lineTo(w / 2, 0); shape.lineTo(-w / 2, rise); }
+  shape.closePath();
+  const ends = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: d, bevelEnabled: false }).translate(0, 0, -d / 2), wall);
+  ends.position.y = h; ends.castShadow = true; ends.receiveShadow = true;
+  g.add(ends);
+  // a slab lying along a slope line from (x0, y0) down to (x1, y1), its underside on the line
+  const slab = (x0: number, y0: number, x1: number, y1: number) => {
+    if (x1 < x0) [x0, y0, x1, y1] = [x1, y1, x0, y0]; // left to right, so the slab's top faces up
+    const L = Math.hypot(x1 - x0, y1 - y0);
+    const m = part(geo.box, roofMat, L + t * tan, t, len, (x0 + x1) / 2, h + (y0 + y1) / 2, 0);
+    m.rotation.z = Math.atan2(y1 - y0, x1 - x0);
+    g.add(m);
+  };
+  if (style === 'gable') {
+    slab(0, rise, w / 2 + ov, -ov * tan);
+    slab(0, rise, -(w / 2 + ov), -ov * tan);
+  } else {
+    slab(-(w / 2 + ov), rise + ov * tan, w / 2 + ov, -ov * tan);
+  }
+}
+
 function buildStructure(o: SiteObject, g: THREE.Group) {
   const w = o.width ?? 6, d = o.depth ?? 8, h = o.height ?? 3;
   const sink = 4; // walls run into the ground so a building on a slope never floats
   switch (o.type) {
     case 'building': {
-      g.add(part(geo.box, mat(o.color || '#e7e2d6'), w, h + sink, d, 0, -sink, 0));
-      const rise = Math.min(w, d) * 0.3;
-      const shape = new THREE.Shape();
-      shape.moveTo(-w / 2 - 0.3, 0); shape.lineTo(w / 2 + 0.3, 0); shape.lineTo(0, rise); shape.closePath();
-      const roofG = new THREE.ExtrudeGeometry(shape, { depth: d + 0.6, bevelEnabled: false }).translate(0, 0, -(d + 0.6) / 2);
-      const roof = part(roofG, mat('#7c3f2c'), 1, 1, 1, 0, h, 0);
-      g.add(roof);
+      const wall = mat(o.color || '#e7e2d6');
+      g.add(part(geo.box, wall, w, h + sink, d, 0, -sink, 0));
+      addRoof(o, g, w, d, h, wall);
       g.add(part(geo.box, mat('#4b3a2a'), 0.9, 2, 0.08, 0, 0, d / 2 + 0.02));
       break;
     }
@@ -266,7 +305,7 @@ export function shadeHeight(o: SiteObject, ctx: ModelContext): number {
     const st = leafState(sp, seasonalMonth(ctx.viewDate.getMonth() + 1, ctx.lat));
     return st === 'bare' ? height * 0.15 : height;
   }
-  if (o.type === 'building') return (o.height ?? 3) + Math.min(o.width ?? 6, o.depth ?? 8) * 0.3;
+  if (o.type === 'building') return (o.height ?? 3) + roofRise(o);
   if (o.type === 'greenhouse') return 0; // glass lets the light through
   if (o.type === 'tank') return 2.5;
   if (o.type === 'coop') return 2.2;
