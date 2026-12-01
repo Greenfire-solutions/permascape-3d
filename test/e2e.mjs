@@ -277,8 +277,50 @@ try {
   st = await state();
   check('the hedgerow tool plants a windbreak along the line', st.objects.length - c0 >= 20, `${st.objects.length - c0} plants`);
   await pickTool('fence');
-  await drag([[-60, -20], [40, -20]]);
-  check('a fence was drawn', (await state()).features.some((f) => f.kind === 'fence'));
+  const enter = async () => { await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }); await sleep(200); };
+  const fences = async () => (await state()).features.filter((f) => f.kind === 'fence');
+  // straight lines are the fence default: click each corner, Enter to finish
+  for (const [x, y] of [[-60, -20], [40, -20], [40, -50]]) { const p = await screen(x, y); await clickAt(p.x, p.y); }
+  check('the draft shows the fence length as you draw', !!(await js(`document.querySelector('[data-line-draft]')?.textContent.includes('3 corners')`)));
+  await enter();
+  const [f1] = await fences();
+  check('a straight fence is drawn corner by corner', f1?.points.length === 3, f1 && JSON.stringify(f1.points.map((q) => q.map(Math.round))));
+  // the next fence, started near the end of that one, starts exactly on it
+  for (const [x, y] of [[40.8, -50.6], [75, -50]]) { const p = await screen(x, y); await clickAt(p.x, p.y); }
+  await enter();
+  let f2 = (await fences())[1];
+  check('a new fence snaps onto the end of the last one', !!f2 && f2.points[0][0] === f1.points[2][0] && f2.points[0][1] === f1.points[2][1]);
+  // select it and edit its corners: drag a corner, pull a new corner out of a side, double-click to remove it
+  await pickTool('select');
+  { const a = await screen(...f2.points[1]), b = await screen(75, -70); await mouse('mouseMoved', a.x, a.y, { buttons: 0 }); await sleep(100); await mouse('mousePressed', a.x, a.y); for (let k = 1; k <= 8; k++) await mouse('mouseMoved', a.x + ((b.x - a.x) * k) / 8, a.y + ((b.y - a.y) * k) / 8); await mouse('mouseReleased', b.x, b.y); await sleep(250); }
+  f2 = (await fences())[1];
+  check('dragging a corner moves it', Math.hypot(f2.points[1][0] - 75, f2.points[1][1] + 70) < 2 && f2.points.length === 2, JSON.stringify(f2.points.map((q) => q.map(Math.round))));
+  { const m = [(f2.points[0][0] + f2.points[1][0]) / 2, (f2.points[0][1] + f2.points[1][1]) / 2], a = await screen(...m), b = await screen(m[0] + 8, m[1] + 4); await mouse('mouseMoved', a.x, a.y, { buttons: 0 }); await sleep(100); await mouse('mousePressed', a.x, a.y); for (let k = 1; k <= 8; k++) await mouse('mouseMoved', a.x + ((b.x - a.x) * k) / 8, a.y + ((b.y - a.y) * k) / 8); await mouse('mouseReleased', b.x, b.y); await sleep(250); }
+  f2 = (await fences())[1];
+  check('dragging the dot on a side adds a corner there', f2.points.length === 3);
+  await shot('06a-fence-corners');
+  // Alt-click takes a corner out (a double-click does too, but headless Chrome is too slow to double-click)
+  { const p = await screen(...f2.points[1]); await clickAt(p.x, p.y, { modifiers: 1 }); await sleep(100); }
+  f2 = (await fences())[1];
+  check('alt-clicking a corner removes it', f2.points.length === 2);
+  // freehand is still there for a fence that follows a hedge or a creek
+  await pickTool('fence');
+  await clickText('button', 'Freehand');
+  await drag([[-60, 0], [-20, 6], [20, 0]]);
+  check('a freehand fence is drawn by dragging', (await fences()).length === 3);
+  // an unfinished straight fence is kept at its last placed corner by Esc or by picking another tool
+  const twoCorners = async (pts, hoverAt) => { for (const [x, y] of pts) { const p = await screen(x, y); await clickAt(p.x, p.y); } const h = await screen(...hoverAt); await mouse('mouseMoved', h.x, h.y, { buttons: 0 }); await sleep(200); };
+  await clickText('button', 'Straight lines');
+  await twoCorners([[-60, 30], [-20, 30]], [-20, 60]);
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await sleep(250);
+  let kept = (await fences())[3];
+  check('Esc keeps an unfinished fence, without the side still following the pointer', kept?.points.length === 2 && Math.round(kept.points[1][1]) === 30, kept && JSON.stringify(kept.points.map((q) => q.map(Math.round))));
+  await twoCorners([[-60, 40], [-20, 40]], [-20, 70]);
+  await pickTool('select');
+  await sleep(250);
+  kept = (await fences())[4];
+  check('picking another tool keeps it too, and selects it for editing', kept?.points.length === 2 && (await state()).sel?.id === kept.id);
   await pickTool('keyline');
   { const p = await screen(20, 20); await mouse('mouseMoved', p.x, p.y, { buttons: 0 }); await sleep(300); await clickAt(p.x, p.y); }
   st = await state();
@@ -350,6 +392,8 @@ try {
   await clickSel('[data-tab=site]');
   check('the public maps load: flood, wetlands, streams, soils, roads', !!(await until(`!!document.querySelector('[data-existing]') && document.querySelector('[data-existing]').textContent.includes('Flood area')`, 120000)));
   await pickTool('boundary');
+  // a toast at the bottom of the view (the compost fix above) would catch a corner click
+  await until(`!document.querySelector('[data-toast]')`, 6000);
   for (const [x, y] of [[-90, -90], [90, -90], [90, 90], [-90, 90]]) { const p = await screen(x, y); await clickAt(p.x, p.y); }
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   await sleep(300);

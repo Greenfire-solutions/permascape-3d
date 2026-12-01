@@ -4,19 +4,21 @@ A permaculture design studio: an address becomes a 3D site with real slope, clim
 maps, and you design on it. React + three.js in the browser, a small plain-Node server that
 fetches and caches the public data. Read `README.md` for every feature and data source.
 
+you are operating on a fork of the original and current user is not original creator of the repo. User might not be familiar with the code, all the tools and features available choices made and the design decsions and reasoning lead to those. When a new feature is requested, first check if it's already present in some other form or in another place. If yes, let user know and decide whether the existing functionality is suitable or should be extended.
+
 ## How it is laid out
 
-| folder or file | what it is |
-|---|---|
-| `src/App.tsx` | the whole app shell: top bar, workspaces, tool handling, saving |
-| `src/components/` | screens: `StartDialog` (address to site), `Viewport3D` (the 3D land), `Toolbar`, `Panels` (inspector tabs), `Workspaces` (Plants, Calendar, Water, Review), `Business` (Brief, Budget), `Permie` (the AI designer), `Report` (the client report), `ZoneGuide` |
-| `src/lib/` | the brains, pure TypeScript with no React: `terrain.ts`, `advisor.ts` (which plant grows where), `library.ts` (the 206 plants), `permaculture.ts` (guilds, keyline, sectors, the review score), `checks.ts` (siting rules), `estimate.ts` (budget), `exportGeo.ts`, `planDrawing.ts` |
-| `server/server.mjs` | serves the built app in `dist/` and the `/api/*` routes |
-| `server/sources.mjs`, `server/geo.mjs` | the public data: geocoding, USGS lidar, satellite tiles, climate, soil, flood and stream maps (all free, no keys, cached in the data folder) |
-| `server/ai.mjs` | Permie: runs Claude Code on this Mac (`claude -p`) and returns proposed changes |
-| `scripts/start-permascape.sh` | what the Start icon runs; `scripts/setup.sh` finds Node; `scripts/package.sh` makes the per-Mac zips |
-| `dist/` | the built app (made by `npm run build`; never edit by hand) |
-| `test/` | unit tests (`*.test.mjs`) and a full browser walkthrough (`e2e.mjs`) |
+| folder or file                         | what it is                                                                                                                                                                                                                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/App.tsx`                          | the whole app shell: top bar, workspaces, tool handling, saving                                                                                                                                                                                                                      |
+| `src/components/`                      | screens: `StartDialog` (address to site), `Viewport3D` (the 3D land), `Toolbar`, `Panels` (inspector tabs), `Workspaces` (Plants, Calendar, Water, Review), `Business` (Brief, Budget), `Permie` (the AI designer), `Report` (the client report), `ZoneGuide`                        |
+| `src/lib/`                             | the brains, pure TypeScript with no React: `terrain.ts`, `advisor.ts` (which plant grows where), `library.ts` (the 206 plants), `permaculture.ts` (guilds, keyline, sectors, the review score), `checks.ts` (siting rules), `estimate.ts` (budget), `exportGeo.ts`, `planDrawing.ts` |
+| `server/server.mjs`                    | serves the built app in `dist/` and the `/api/*` routes                                                                                                                                                                                                                              |
+| `server/sources.mjs`, `server/geo.mjs` | the public data: geocoding, USGS lidar, satellite tiles, climate, soil, flood and stream maps (all free, no keys, cached in the data folder)                                                                                                                                         |
+| `server/ai.mjs`                        | Permie: runs Claude Code on this Mac (`claude -p`) and returns proposed changes                                                                                                                                                                                                      |
+| `scripts/start-permascape.sh`          | what the Start icon runs; `scripts/setup.sh` finds Node; `scripts/package.sh` makes the per-Mac zips                                                                                                                                                                                 |
+| `dist/`                                | the built app (made by `npm run build`; never edit by hand)                                                                                                                                                                                                                          |
+| `test/`                                | unit tests (`*.test.mjs`) and a full browser walkthrough (`e2e.mjs`)                                                                                                                                                                                                                 |
 
 Projects are saved as JSON in `~/Permascape 3D Data/projects` (or `PERMASCAPE_DATA`).
 

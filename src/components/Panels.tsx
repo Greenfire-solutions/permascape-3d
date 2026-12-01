@@ -21,6 +21,7 @@ import type { WatchItem } from '../lib/season';
 import { CloudLightning, Snowflake, Map as MapIcon2 } from 'lucide-react';
 import { Compass, Fence, PawPrint, Rows3, Trees, TreeDeciduous } from 'lucide-react';
 import type { Animal, SectorType } from '../lib/types';
+import { EDITABLE_KINDS, RING_KINDS, editNodes, storedPoints, simplifyNodes } from '../lib/drawing';
 import { money, currency } from '../lib/money';
 
 export interface ToolOpts {
@@ -30,6 +31,8 @@ export interface ToolOpts {
   guildTree: string; hedgeTall: string; hedgeLow: string; sectorType: SectorType; sectorSpread: number;
   keylineSpacing: number; keylineCount: number; paddockAnimal: Animal; paddockHead: number;
   buildingW: number; buildingD: number; buildingH: number; tankL: number; pondR: number; pondDepth: number; gardenW: number; gardenD: number;
+  /** each line tool draws freehand or in straight runs between clicked corners */
+  lineMode: Partial<Record<Tool, 'free' | 'straight'>>;
 }
 
 export const DEFAULT_TOOL_OPTS: ToolOpts = {
@@ -38,7 +41,22 @@ export const DEFAULT_TOOL_OPTS: ToolOpts = {
   pathWidth: 1.5, zoneNumber: 1, species: 'apple',
   guildTree: 'apple', hedgeTall: '', hedgeLow: '', sectorType: 'wind', sectorSpread: 50, keylineSpacing: 8, keylineCount: 4, paddockAnimal: 'chickens', paddockHead: 6,
   buildingW: 8, buildingD: 10, buildingH: 3, tankL: 10000, pondR: 6, pondDepth: 1.5, gardenW: 1.2, gardenD: 4,
+  lineMode: { fence: 'straight' },
 };
+
+/** Freehand or straight runs, for the line tools. */
+function LineMode({ tool, o, set }: { tool: Tool; o: ToolOpts; set: (p: Partial<ToolOpts>) => void }) {
+  const mode = o.lineMode[tool] ?? 'free';
+  return (
+    <div className="space-y-1.5" data-line-mode>
+      <Segmented value={mode} onChange={(m) => set({ lineMode: { ...o.lineMode, [tool]: m } })}
+        options={[{ id: 'straight', label: 'Straight lines', title: 'Click each corner' }, { id: 'free', label: 'Freehand', title: 'Drag to draw' }]} />
+      <p className="text-[11px] text-zinc-500">{mode === 'straight'
+        ? `Click each corner, then double-click or press Enter. Esc or picking another tool also keeps what you have drawn.${tool === 'fence' || tool === 'path' ? ' Click the first corner again to close a loop.' : ''} Corners snap onto lines and shapes already drawn, so a new line can start from the end or the side of the last one. Shift locks the angle to 15° steps; Alt places a corner without snapping.`
+        : 'Click and drag to draw.'}</p>
+    </div>
+  );
+}
 
 const TYPE_NAMES: Record<string, string> = {
   guild: 'Tree guild', hedge: 'Hedgerow', fence: 'Fence', keyline: 'Keyline pattern', sector: 'Sector', paddock: 'Paddock', boundary: 'Property line',
@@ -90,13 +108,14 @@ export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fi
           <Slider label="Berm height" value={o.bermHeight} min={0.1} max={3} step={0.05} onChange={(v) => set({ bermHeight: v })} display={L(o.bermHeight)} />
         </>
       )}
-      {tool !== 'contour' && <p className="text-xs text-zinc-500">Click and drag across the land to draw it.</p>}
+      {tool !== 'contour' && <LineMode tool={tool} o={o} set={set} />}
     </SidebarPanel>
   );
   if (tool === 'path') return (
     <SidebarPanel title="Path" icon={Route}>
       <Slider label="Width" value={o.pathWidth} min={0.4} max={6} step={0.1} onChange={(v) => set({ pathWidth: v })} display={L(o.pathWidth)} />
-      <p className="text-xs text-zinc-500">Click and drag to draw a path. It is painted onto the ground.</p>
+      <LineMode tool={tool} o={o} set={set} />
+      <p className="text-xs text-zinc-500">It is painted onto the ground.</p>
     </SidebarPanel>
   );
   if (tool === 'boundary') return (
@@ -164,12 +183,16 @@ export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fi
             {lowOpts.map((sp) => <option key={sp.id} value={sp.id}>{sp.name}</option>)}
           </select>
         </Field>
-        <p className="text-xs text-zinc-500">Drag a line across the wind. A windbreak shelters about ten times its height downwind; put it on the side your wind sector comes from. The best-for-my-site picks suit your climate and soil, never spread, and never host a disease of what you have planted.</p>
+        <LineMode tool={tool} o={o} set={set} />
+        <p className="text-xs text-zinc-500">Draw the line across the wind. A windbreak shelters about ten times its height downwind; put it on the side your wind sector comes from. The best-for-my-site picks suit your climate and soil, never spread, and never host a disease of what you have planted.</p>
       </SidebarPanel>
     );
   }
   if (tool === 'fence') return (
-    <SidebarPanel title="Fence" icon={Fence}><p className="text-xs text-zinc-400">Drag along the line. Posts are drawn every 2.5 m (8 ft) and the length shows when you select it, for ordering wire and posts.</p></SidebarPanel>
+    <SidebarPanel title="Fence" icon={Fence}>
+      <LineMode tool={tool} o={o} set={set} />
+      <p className="text-xs text-zinc-400">Posts are drawn every 2.5 m (8 ft) and the length shows when you select it, for ordering wire and posts. Select a fence afterwards to move, add or remove its corners.</p>
+    </SidebarPanel>
   );
   if (tool === 'keyline') return (
     <SidebarPanel title="Keyline pattern" icon={Rows3}>
@@ -525,12 +548,29 @@ export function FeaturePanel({ f, onChange, onDelete, onDuplicate, units, onGuid
           </>
         );
       })()}
+      {EDITABLE_KINDS.includes(f.kind) && f.group !== 'auto' && <CornerTools f={f} onChange={onChange} />}
       <Field label="Notes"><textarea value={f.notes || ''} onChange={(e) => onChange({ notes: e.target.value })} rows={2} className={inputCls} /></Field>
       <div className="flex gap-2">
         {onDuplicate && <Btn className="flex-1" onClick={onDuplicate} title="Duplicate (Ctrl/⌘ D). Ctrl/⌘ C and V paste it where you point."><Copy size={13} /> Duplicate</Btn>}
         <Btn kind="danger" className="flex-1" onClick={onDelete}><Trash2 size={13} /> Delete</Btn>
       </div>
     </SidebarPanel>
+  );
+}
+
+/** The corners of a line or shape: how to edit them, a loop switch for fences and paths, and a tidy-up for hand-drawn ones. */
+function CornerTools({ f, onChange }: { f: Feature; onChange: (p: Partial<Feature>) => void }) {
+  const { nodes, closed } = editNodes(f);
+  const ring = RING_KINDS.includes(f.kind);
+  const tidy = simplifyNodes(nodes, closed, 0.5);
+  return (
+    <div className="space-y-2 pt-2 border-t border-zinc-800" data-corner-tools>
+      <div className="text-xs text-zinc-300"><b className="font-semibold text-zinc-100">{nodes.length} corners.</b> <span className="text-zinc-500">With the Select tool, drag a white corner to move it, drag an amber dot to add a corner there, and double-click (or Alt-click) a corner to remove it. Corners snap onto other lines and shapes; hold Shift to lock the angle, Alt to stop snapping.</span></div>
+      {!ring && nodes.length >= 3 && <Toggle id={`loop-${f.id}`} label="Closed loop" checked={closed} onChange={(v) => onChange({ points: storedPoints(f.kind, nodes, v) })} />}
+      {tidy.length < nodes.length && nodes.length > 12 && (
+        <Btn className="w-full" onClick={() => onChange({ points: storedPoints(f.kind, tidy, closed) })} title="Keeps the shape within 0.5 m (20 in)">Fewer corners ({nodes.length} to {tidy.length})</Btn>
+      )}
+    </div>
   );
 }
 

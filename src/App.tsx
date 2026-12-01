@@ -23,7 +23,8 @@ import { SPECIES, LAYER_NAMES, zoneFit } from './lib/plants';
 import { advise } from './lib/advisor';
 import type { AiAction, AiTurn } from './lib/types';
 import { Ring, Segmented } from './components/ui';
-import Viewport3D, { Tool, ViewportHandle, OverlayLine, WaterSettings, PLACE_TOOLS } from './components/Viewport3D';
+import Viewport3D, { Tool, ViewportHandle, OverlayLine, WaterSettings, PLACE_TOOLS, LINE_TOOLS, EditShape, Mods } from './components/Viewport3D';
+import { EDITABLE_KINDS, editNodes, storedPoints, snapPoint, lockAngle, simplify, dedupe, Pt } from './lib/drawing';
 import StartDialog from './components/StartDialog';
 import Report from './components/Report';
 import ZoneGuide, { WildPlants } from './components/ZoneGuide';
@@ -40,7 +41,7 @@ import type { DesignState, Feature, Project, Settings, SiteObject, LayerId, Obje
 import { DEFAULT_SETTINGS, LAYER_OF } from './lib/types';
 import {
   Grid, heightAt, slopeAspectAt, compassName, contourThrough, applyEarthwork, digPond, terrainStats, slopeGrid,
-  pointInPolygon, polygonArea, distanceToPolyline, gradientAt, compassName as compass,
+  pointInPolygon, polygonArea, distanceToPolyline, polylineLength, gradientAt, compassName as compass,
 } from './lib/terrain';
 import { composeMap, Analysis, ZONE_COLORS, ZONE_NAMES, TEX } from './lib/mapTexture';
 import { SPECIES_BY_ID } from './lib/plants';
@@ -128,9 +129,11 @@ export default function App() {
   const [hour, setHour] = useState(13);
   const [yearsAhead, setYearsAhead] = useState(0);
   const [playing, setPlaying] = useState<'day' | 'years' | null>(null);
-  const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
+  const [hover, setHover] = useState<{ x: number; y: number; shift?: boolean; alt?: boolean } | null>(null);
   const [measure, setMeasure] = useState<[number, number][]>([]);
   const [zoneDraft, setZoneDraft] = useState<[number, number][]>([]);
+  const [lineDraft, setLineDraft] = useState<[number, number][]>([]);
+  const draftTool = useRef<Tool>('fence'); // the tool a straight-line draft was started with
   const [analysis, setAnalysis] = useState<Analysis>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [mapVersion, setMapVersion] = useState(0);
@@ -220,7 +223,7 @@ export default function App() {
     setOriginal(b64ToF32(p.originalHeights));
     setHist({ stack: [{ heights, objects: p.objects || [], features: p.features || [] }], step: 0 });
     setSettingsState({ ...DEFAULT_SETTINGS, ...p.settings, layers: { ...DEFAULT_SETTINGS.layers, ...(p.settings?.layers || {}) } });
-    setSel(null); setToolState('select'); setMeasure([]); setZoneDraft([]); setAnalysis({}); setDirty(false); setSaveState('saved');
+    setSel(null); setToolState('select'); setMeasure([]); setZoneDraft([]); setLineDraft([]); setAnalysis({}); setDirty(false); setSaveState('saved');
     setWaterState((w) => ({ ...w, rain: false, clearToken: w.clearToken + 1 }));
     setStart({ open: false });
     setSatellite(sat ?? null);
@@ -505,8 +508,59 @@ export default function App() {
     return out;
   };
 
-  const onStroke = (pts: [number, number][]) => {
-    if (tool === 'hedge') {
+  // ---------------------------------------------------------------- drawing lines and shapes
+  const straight = LINE_TOOLS.includes(tool) && (opts.lineMode[tool] ?? 'free') === 'straight';
+  const snapTol = Math.max(0.4, (site?.size ?? 100) / 100);
+  /** Where a clicked corner lands: onto a corner or side already drawn, or angle-locked with Shift. Alt places it freely. */
+  const placeCorner = (x: number, y: number, draft: Pt[], mods: Partial<Mods> = {}) => {
+    const last = draft[draft.length - 1];
+    if (mods.shift && last) return { point: lockAngle(last, [x, y]), kind: 'none' as const };
+    if (mods.alt) return { point: [x, y] as Pt, kind: 'none' as const };
+    return snapPoint([x, y], features, snapTol, { extra: draft });
+  };
+  const snapNode = (x: number, y: number, id: string, nodes: Pt[], i: number, mods: Mods): Pt => {
+    const f = features.find((g) => g.id === id);
+    if (!f || mods.alt) return [x, y];
+    const closed = editNodes(f).closed;
+    const prev = nodes[i - 1] ?? (closed ? nodes[nodes.length - 1] : nodes[i + 1]);
+    if (mods.shift && prev) return lockAngle(prev, [x, y]);
+    const live = features.map((g) => (g.id === id ? { ...g, points: storedPoints(g.kind, nodes, closed) } : g));
+    return snapPoint([x, y], live, snapTol, { skip: { id, node: i } }).point;
+  };
+  const editShape: EditShape | null = useMemo(() => {
+    const f = tool === 'select' && sel?.kind === 'feature' ? features.find((g) => g.id === sel.id) : undefined;
+    if (!f || !EDITABLE_KINDS.includes(f.kind) || f.group === 'auto') return null;
+    const visible = f.kind === 'fence' || f.kind === 'path' ? settings.layers.paths : f.kind === 'boundary' ? true : settings.layers.zones;
+    return visible ? { id: f.id, ...editNodes(f) } : null;
+  }, [tool, sel, features, settings.layers.paths, settings.layers.zones]);
+  const onEditNodes = (id: string, nodes: Pt[]) => {
+    commit({ features: features.map((f) => (f.id === id ? { ...f, points: storedPoints(f.kind, nodes, editNodes(f).closed) } : f)) });
+  };
+  const finishLine = (pts: Pt[], t: Tool = tool, select = true) => {
+    const loop = pts.length >= 4 && pts[0] === pts[pts.length - 1];
+    const clean = dedupe(loop ? pts.slice(0, -1) : pts, (site?.size ?? 100) / 400);
+    setLineDraft([]);
+    if (clean.length < 2) { say('Click at least two corners for a line.'); return; }
+    onStroke(loop && clean.length >= 3 ? [...clean, clean[0]] : clean, false, t, select);
+  };
+  /** Keeps the corners placed so far as a finished line; the side still following the pointer is dropped. */
+  const keepLineDraft = (select: boolean) => {
+    if (lineDraft.length >= 2) finishLine(lineDraft, draftTool.current, select);
+    else if (lineDraft.length) setLineDraft([]);
+  };
+  // another tool, Permie, a jump to Select or a switch to freehand all finish the line being drawn
+  useEffect(() => {
+    if (lineDraft.length && !(straight && tool === draftTool.current)) keepLineDraft(tool === 'select');
+  }, [tool, straight]);
+
+  const onStroke = (raw: [number, number][], freehand = true, t: Tool = tool, select = true) => {
+    let pts = raw;
+    if (freehand && (t === 'fence' || t === 'path')) {
+      // a hand-drawn line keeps its shape with far fewer corners, and its ends join what they touch
+      pts = simplify(raw, Math.max(0.08, (site?.size ?? 100) / 1500));
+      pts = pts.map((p, i) => (i === 0 || i === pts.length - 1 ? snapPoint(p, features, snapTol).point : p));
+    }
+    if (t === 'hedge') {
       const h = buildHedge(pts, siteZone, opts.hedgeTall || undefined, opts.hedgeLow || undefined, fit, presentIds, site);
       const added = plantsFrom(h.plants.slice(0, 300), 'hedgerow', objects);
       if (!added.length) { say('Draw a longer line for the hedgerow.'); return; }
@@ -514,23 +568,23 @@ export default function App() {
       say(`Hedgerow planted: ${added.length} plants${h.tall ? `, ${h.tall.name}` : ''}${h.low ? ` with ${h.low.name}` : ''}.`);
       return;
     }
-    if (tool === 'fence') {
+    if (t === 'fence') {
       const f: Feature = { id: uid(), kind: 'fence', name: `Fence ${features.filter((x) => x.kind === 'fence').length + 1}`, points: pts };
-      commit({ features: [...features, f] }); setSel({ kind: 'feature', id: f.id });
+      commit({ features: [...features, f] }); if (select) setSel({ kind: 'feature', id: f.id });
       return;
     }
-    if (tool === 'sector') {
+    if (t === 'sector') {
       const a = pts[0], b = pts[pts.length - 1];
       if (Math.hypot(b[0] - a[0], b[1] - a[1]) < (site?.size ?? 100) / 30) { say('Drag further out to set the direction.'); return; }
       const f: Feature = { id: uid(), kind: 'sector', sector: opts.sectorType, spread: opts.sectorSpread, name: SECTOR_STYLE[opts.sectorType].label, points: [a, b] };
-      commit({ features: [...features, f] }); setSel({ kind: 'feature', id: f.id });
+      commit({ features: [...features, f] }); if (select) setSel({ kind: 'feature', id: f.id });
       return;
     }
-    if (tool === 'path') {
+    if (t === 'path') {
       const f: Feature = { id: uid(), kind: 'path', name: `Path ${features.filter((x) => x.kind === 'path').length + 1}`, points: pts, width: opts.pathWidth };
       commit({ features: [...features, f] });
-    } else if (tool === 'berm' || tool === 'swale') {
-      addEarthwork(tool, pts, `${tool === 'berm' ? 'Berm' : 'Swale'} ${features.filter((x) => x.kind === tool).length + 1}`);
+    } else if (t === 'berm' || t === 'swale') {
+      addEarthwork(t, pts, `${t === 'berm' ? 'Berm' : 'Swale'} ${features.filter((x) => x.kind === t).length + 1}`);
     }
   };
 
@@ -701,13 +755,15 @@ export default function App() {
     say(`Planned ${added.length} ${sp.name}${added.length > 1 ? ' plants' : ''} at ${sm} m apart, to plant from ${when}.${added.length >= 200 ? ' Stopped at 200.' : ''}`);
   };
 
-  const onGroundClick = (x: number, y: number) => {
+  const onGroundClick = (x: number, y: number, e?: { shiftKey?: boolean; altKey?: boolean }) => {
     if (!grid || !site) return;
     if (tool === 'select') {
       const tol = Math.max(0.8, site.size / 150);
       const lines = features.filter((f) => (f.kind === 'path' && settings.layers.paths) || ((f.kind === 'swale' || f.kind === 'berm') && settings.layers.earthworks));
       const lines2 = features.filter((f) => (f.kind === 'fence' && settings.layers.paths) || (f.kind === 'keyline' && settings.layers.earthworks) || (f.kind === 'sector' && settings.layers.sectors));
-      const line = [...lines, ...lines2].find((f) => distanceToPolyline(x, y, f.points) <= Math.max(tol, (f.width ?? 1) / 2 + 0.3));
+      const ring = features.filter((f) => f.kind === 'boundary').map((f) => ({ ...f, points: [...f.points, f.points[0]] }));
+      const hit = [...lines, ...lines2, ...ring].find((f) => distanceToPolyline(x, y, f.points) <= Math.max(tol, (f.width ?? 1) / 2 + 0.3));
+      const line = hit && features.find((f) => f.id === hit.id);
       if (line) { setSel({ kind: 'feature', id: line.id }); setTab('inspect'); return; }
       const zones = settings.layers.zones ? features.filter((f) => (f.kind === 'zone' || f.kind === 'paddock') && pointInPolygon(x, y, f.points)).sort((a, b) => polygonArea(a.points) - polygonArea(b.points)) : [];
       if (zones[0]) setTab('inspect');
@@ -734,7 +790,17 @@ export default function App() {
     }
     if (tool === 'zone' || tool === 'paddock' || tool === 'boundary') {
       if (zoneDraft.length >= 3 && Math.hypot(x - zoneDraft[0][0], y - zoneDraft[0][1]) < site.size / 50) { finishZone(zoneDraft); return; }
-      setZoneDraft((z) => [...z, [x, y]]);
+      const c = placeCorner(x, y, zoneDraft, { shift: e?.shiftKey, alt: e?.altKey });
+      setZoneDraft((z) => [...z, c.point]);
+      return;
+    }
+    if (straight) {
+      const c = placeCorner(x, y, lineDraft, { shift: e?.shiftKey, alt: e?.altKey });
+      const first = lineDraft[0];
+      // clicking the first corner again closes a fence or path into a loop
+      if (lineDraft.length >= 2 && (tool === 'fence' || tool === 'path') && Math.hypot(c.point[0] - first[0], c.point[1] - first[1]) < snapTol * 0.5) { finishLine([...lineDraft, first]); return; }
+      if (!lineDraft.length) draftTool.current = tool;
+      setLineDraft((d) => [...d, c.point]);
       return;
     }
     if (tool === 'contour') {
@@ -764,10 +830,17 @@ export default function App() {
     if (tool === 'keyline') { const k = keylinePattern(grid, hover.x, hover.y, opts.keylineSpacing, opts.keylineCount, opts.swaleLength); return k.length ? k : null; }
     return null;
   }, [tool, hover, grid, opts.swaleLength, opts.keylineSpacing, opts.keylineCount]);
+  /** the corner the next click would place, snapped or angle-locked, while drawing lines and shapes */
+  const hoverCorner = useMemo(() => {
+    if (!hover || !(straight || tool === 'zone' || tool === 'paddock' || tool === 'boundary')) return null;
+    return placeCorner(hover.x, hover.y, straight ? lineDraft : zoneDraft, { shift: hover.shift, alt: hover.alt });
+  }, [hover, straight, tool, lineDraft, zoneDraft, features, snapTol]);
   const overlayLines = useMemo(() => {
     const l: OverlayLine[] = [];
     if (measure.length) l.push({ points: measure.length === 1 && hover ? [measure[0], [hover.x, hover.y]] : measure, color: '#fde047' });
-    if (zoneDraft.length) l.push({ points: hover ? [...zoneDraft, [hover.x, hover.y]] : zoneDraft, color: tool === 'paddock' ? '#d4a95c' : tool === 'boundary' ? '#f8fafc' : ZONE_COLORS[opts.zoneNumber] });
+    if (zoneDraft.length) l.push({ points: hoverCorner ? [...zoneDraft, hoverCorner.point] : zoneDraft, color: tool === 'paddock' ? '#d4a95c' : tool === 'boundary' ? '#f8fafc' : ZONE_COLORS[opts.zoneNumber] });
+    if (lineDraft.length) l.push({ points: hoverCorner ? [...lineDraft, hoverCorner.point] : lineDraft, color: ACTION_COLOR[tool] || '#fde68a' });
+    if (hoverCorner && hoverCorner.kind !== 'none') l.push({ points: circle(hoverCorner.point[0], hoverCorner.point[1], snapTol * 0.45), color: hoverCorner.kind === 'corner' ? '#ffffff' : '#fde68a', closed: true });
     if (contourPreview) for (const c of contourPreview) l.push({ points: c, color: '#38bdf8' });
     if (aiPreview && grid) for (const a of aiPreview) {
       const col = ACTION_COLOR[a.kind] || '#fff';
@@ -776,7 +849,7 @@ export default function App() {
       else if (a.x != null && a.y != null) l.push({ points: circle(a.x, a.y, a.kind === 'pond' ? (a.size ?? 5) : a.kind === 'guild' ? 3 : a.kind === 'structure' ? 2.5 : 1.2), color: col });
     }
     return l;
-  }, [measure, zoneDraft, hover, contourPreview, opts.zoneNumber, aiPreview, grid, tool]);
+  }, [measure, zoneDraft, lineDraft, hoverCorner, hover, contourPreview, opts.zoneNumber, aiPreview, grid, tool, snapTol]);
 
   const measureResult = useMemo(() => {
     if (!grid || measure.length < 1) return null;
@@ -810,8 +883,13 @@ export default function App() {
       }
       if (e.key === 'Escape' && guide) { setGuide(null); return; }
       if (e.key === 'Escape' && (workspace || permie || report !== null)) { setWorkspace(null); setPermie(false); setAiPreview(null); setReport(null); return; }
-      if (e.key === 'Escape') { setMeasure([]); setZoneDraft([]); setSel(null); return; }
+      if (e.key === 'Escape') { setMeasure([]); setZoneDraft([]); keepLineDraft(false); setSel(null); return; }
       if (e.key === 'Enter' && (tool === 'zone' || tool === 'paddock' || tool === 'boundary') && zoneDraft.length >= 3) { finishZone(zoneDraft); return; }
+      if (e.key === 'Enter' && straight && lineDraft.length >= 2) { finishLine(lineDraft); return; }
+      if (e.key === 'Backspace' && lineDraft.length) { e.preventDefault(); setLineDraft((d) => d.slice(0, -1)); return; }
+      if (e.key === 'Backspace' && zoneDraft.length) { e.preventDefault(); setZoneDraft((d) => d.slice(0, -1)); return; }
+      // while drawing corners, Backspace only ever takes corners back: one press too many never deletes the line just drawn
+      if (e.key === 'Backspace' && (straight || tool === 'zone' || tool === 'paddock' || tool === 'boundary')) { e.preventDefault(); return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && sel) { e.preventDefault(); deleteSelection(); return; }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const t = TOOLS.find((x) => x.key === e.key.toLowerCase());
@@ -1272,8 +1350,9 @@ export default function App() {
               onHeightsCommit={(h) => commit({ heights: h })}
               onSelectObject={(id) => { setSel({ kind: 'object', id }); setTab('inspect'); }}
               onGroundClick={onGroundClick}
-              onGroundDoubleClick={() => { if ((tool === 'zone' || tool === 'paddock' || tool === 'boundary') && zoneDraft.length >= 3) finishZone(zoneDraft); }}
+              onGroundDoubleClick={() => { if ((tool === 'zone' || tool === 'paddock' || tool === 'boundary') && zoneDraft.length >= 3) finishZone(zoneDraft); else if (straight && lineDraft.length >= 2) finishLine(lineDraft); }}
               onStroke={onStroke}
+              straight={straight} edit={editShape} onEditNodes={onEditNodes} snapNode={snapNode}
               onHover={setHover}
               onMoveObject={(id, x, y) => commit({ objects: objects.map((o) => (o.id === id ? { ...o, x, y } : o)) })}
               onFlattenPick={(h) => { setOpts({ flattenHeight: +h.toFixed(2) }); say(`Flatten height set to ${fmtLen(site!.base + h, units)}`); }}
@@ -1286,7 +1365,7 @@ export default function App() {
             {project && (
               <div className="glass px-3.5 py-2 rounded-xl text-xs text-zinc-200 shadow-glass flex items-center gap-2" data-hint>
                 {(() => { const t = TOOLS.find((x) => x.id === tool); return t ? <t.icon size={14} className="text-emerald-300 shrink-0" /> : null; })()}
-                <span><b className="font-semibold text-zinc-50">{TOOLS.find((x) => x.id === tool)?.name}.</b> {TOOL_HINTS[tool] || `Click to place: ${typeName(tool)}`}</span>
+                <span><b className="font-semibold text-zinc-50">{TOOLS.find((x) => x.id === tool)?.name}.</b> {straight ? 'Click each corner. New lines snap onto the corners and sides already drawn.' : TOOL_HINTS[tool] || `Click to place: ${typeName(tool)}`}</span>
               </div>
             )}
             {hoverInfo && (
@@ -1301,7 +1380,13 @@ export default function App() {
                 <div>{measureResult.dh >= 0 ? 'Rises' : 'Falls'} {fmtLen(Math.abs(measureResult.dh), units, 2)}, grade {Math.abs(measureResult.grade).toFixed(1)}%</div>
               </div>
             )}
-            {zoneDraft.length > 0 && <div className="glass px-3 py-1.5 rounded-xl text-xs text-zinc-200 inline-block">{zoneDraft.length} corners. Double-click or Enter to finish.</div>}
+            {zoneDraft.length > 0 && <div className="glass px-3 py-1.5 rounded-xl text-xs text-zinc-200 inline-block">{zoneDraft.length} corners. Double-click or Enter to finish. Backspace takes the last corner back.</div>}
+            {lineDraft.length > 0 && (
+              <div className="glass px-3 py-1.5 rounded-xl text-xs text-zinc-200 inline-block" data-line-draft>
+                <b className="font-semibold text-zinc-50">{fmtLen(polylineLength(hoverCorner ? [...lineDraft, hoverCorner.point] : lineDraft), units)}</b>, {lineDraft.length} {lineDraft.length === 1 ? 'corner' : 'corners'}.
+                {' '}Double-click, Enter, Esc or another tool finishes it{tool === 'fence' || tool === 'path' ? '; click the first corner to close a loop' : ''}. Backspace takes the last corner back, Shift locks the angle to 15° steps, Alt stops snapping.
+              </div>
+            )}
             {aiPreview && <div className="glass px-3 py-1.5 rounded-xl text-xs text-emerald-100 inline-flex items-center gap-1.5"><Sparkles size={12} /> Previewing Permie's proposal. Nothing is added until you press Add.</div>}
           </div>
           {(loading || busy) && (

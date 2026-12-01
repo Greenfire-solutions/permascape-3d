@@ -135,6 +135,16 @@ Projects are JSON files in `data/projects`.
   with a wind rose by season.
 - **Fence** (F) with post count, **Paddock** with animals, head count, the area they need and
   rest days for rotation.
+- **Straight lines or freehand**: fences (straight by default), paths, hedgerows, berms and
+  freehand swales can be drawn corner by corner. Corners snap onto the corners and sides of
+  fences, paths, zones, paddocks and the property line, so a new fence starts exactly where the
+  last one ends or tees into its side. Click the first corner again to close a fence or path
+  into a loop. Shift locks the angle to 15° steps, Alt places a corner without snapping,
+  Backspace takes the last corner back. Esc or picking another tool keeps the corners placed
+  so far as a finished line.
+- **Edit corners**: select a fence, path, zone, paddock or the property line to drag its
+  corners, pull a new corner out of the amber dot on any side, and double-click (or Alt-click) a
+  corner to remove it. Each edit is one undo step.
 
 ## The professional layer (third build)
 
