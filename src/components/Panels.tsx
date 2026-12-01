@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   BoxSelect, Trash2, Copy, MountainSnow, Mountain, Waves, Droplets, CloudRain, Play, Pause, Eraser, TreePine, Home,
-  MapPin, CloudSun, Layers, Activity, ListChecks, BarChart3, Route, Hexagon, Ruler, Sun, AlertTriangle, CheckCircle2, BookOpen, Plus, Sprout, Pencil,
+  Lock, LockOpen, MapPin, CloudSun, Layers, Activity, ListChecks, BarChart3, Route, Hexagon, Ruler, Sun, AlertTriangle, CheckCircle2, BookOpen, Plus, Sprout, Pencil,
 } from 'lucide-react';
 import type { Feature, SiteObject, Settings, Site, LayerId, JournalEvent, Overlay, SoilUnit } from '../lib/types';
 import { SPECIES_BY_ID, LAYER_NAMES, zoneFit, Layer } from '../lib/plants';
@@ -477,10 +477,11 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
       </div>
 
       <div className="flex gap-2 pt-2">
+        <LockBtn locked={o.locked} onChange={(v) => onChange({ locked: v })} />
         <Btn className="flex-1" onClick={onDuplicate}><Copy size={13} /> Duplicate</Btn>
         <Btn kind="danger" className="flex-1" onClick={onDelete}><Trash2 size={13} /> Delete</Btn>
       </div>
-      <p className="text-[11px] text-zinc-600">Drag it on the map with the Select tool to move it. Ctrl or ⌘ C and V copy it to where you point, D duplicates, Delete removes it.</p>
+      <p className="text-[11px] text-zinc-600">{o.locked ? 'Locked in place: dragging it on the map moves the view instead, and the Delete key leaves it alone. Unlock it to move it.' : 'Drag it on the map with the Select tool to move it. Ctrl or ⌘ C and V copy it to where you point, D duplicates, Delete removes it.'}</p>
     </SidebarPanel>
   );
 }
@@ -552,13 +553,25 @@ export function FeaturePanel({ f, onChange, onDelete, onDuplicate, units, onGuid
           </>
         );
       })()}
-      {EDITABLE_KINDS.includes(f.kind) && f.group !== 'auto' && <CornerTools f={f} onChange={onChange} />}
+      {EDITABLE_KINDS.includes(f.kind) && f.group !== 'auto' && (f.locked
+        ? <p className="text-xs text-zinc-500 pt-2 border-t border-zinc-800">Locked in place: its corners cannot be dragged, and the Delete key leaves it alone. Unlock it to edit the corners.</p>
+        : <CornerTools f={f} onChange={onChange} />)}
       <Field label="Notes"><textarea value={f.notes || ''} onChange={(e) => onChange({ notes: e.target.value })} rows={2} className={inputCls} /></Field>
       <div className="flex gap-2">
+        <LockBtn locked={f.locked} onChange={(v) => onChange({ locked: v })} />
         {onDuplicate && <Btn className="flex-1" onClick={onDuplicate} title="Duplicate (Ctrl/⌘ D). Ctrl/⌘ C and V paste it where you point."><Copy size={13} /> Duplicate</Btn>}
         <Btn kind="danger" className="flex-1" onClick={onDelete}><Trash2 size={13} /> Delete</Btn>
       </div>
     </SidebarPanel>
+  );
+}
+
+/** Locks an element in place on the map, so an accidental drag cannot move it. */
+function LockBtn({ locked, onChange }: { locked?: boolean; onChange: (v: boolean | undefined) => void }) {
+  return (
+    <Btn kind={locked ? 'primary' : 'plain'} className="!px-2.5" onClick={() => onChange(locked ? undefined : true)} title={locked ? 'Unlock so it can be dragged again' : 'Lock in place so it cannot be dragged by accident'} data-lock>
+      {locked ? <Lock size={13} /> : <LockOpen size={13} />}
+    </Btn>
   );
 }
 

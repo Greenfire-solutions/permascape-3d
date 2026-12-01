@@ -459,7 +459,8 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
           p.onSelectObject(id);
           const group = T.objectGroups[id];
           const gpt = gp || { x: 0, y: 0 };
-          if (group) {
+          // a locked element is only selected: the drag goes to the camera instead
+          if (group && !p.objects.find((o) => o.id === id)?.locked) {
             // keep the gesture away from OrbitControls so dragging moves the object, not the camera
             e.stopPropagation();
             drag = { id, group, x: gpt.x, y: gpt.y, moved: false, sx: e.clientX, sy: e.clientY };

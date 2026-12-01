@@ -40,6 +40,7 @@ export interface SiteObject {
   crop?: string; // garden beds: the library id of what is growing in it
   status?: Status; // existing on the land, or proposed by the design (the default)
   phase?: number; // build year: 1, 2 or 3
+  locked?: boolean; // cannot be dragged on the map until unlocked
 }
 
 export type Status = 'existing' | 'proposed';
@@ -70,6 +71,7 @@ export interface Feature {
   group?: string; // keyline lines made together share a group id
   status?: Status;
   phase?: number;
+  locked?: boolean; // its corners cannot be dragged on the map until unlocked
 }
 
 export interface Climate {

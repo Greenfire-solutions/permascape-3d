@@ -152,6 +152,10 @@ Projects are JSON files in `data/projects`.
 - **Edit corners**: select a fence, path, zone, paddock or the property line to drag its
   corners, pull a new corner out of the amber dot on any side, and double-click (or Alt-click) a
   corner to remove it. Each edit is one undo step.
+- **Lock in place**: the lock button beside Duplicate in the inspector pins a plant, structure,
+  fence, path, zone or the property line where it is. Clicking it still selects it, but dragging
+  moves the view instead of the element, its corners show no handles, and the Delete key leaves
+  it alone (the Delete button still works). Copies come out unlocked.
 - **Your own pictures under the design** (Layers tab, or when building a new site): lay a drone
   photo, a scanned plan or a hand sketch over the land, in place of or on top of the satellite
   photo. The pictures are a stack (the satellite photo is one of them): reorder, hide, fade,

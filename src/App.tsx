@@ -464,6 +464,9 @@ export default function App() {
 
   const updateObject = (id: string, p: Partial<SiteObject>) => commit({ objects: objects.map((o) => (o.id === id ? { ...o, ...p } : o)) }, `obj:${id}:${Object.keys(p).join(',')}`);
   const updateFeature = (id: string, p: Partial<Feature>) => commit({ features: features.map((f) => (f.id === id ? { ...f, ...p } : f)) }, `feat:${id}:${Object.keys(p).join(',')}`);
+  // a locked element stays put: no dragging it or its corners, and the keyboard does not delete or cut it
+  const selLocked = !!(selObject?.locked || selFeature?.locked);
+  const lockedMsg = `${(selObject || selFeature)?.name ?? 'That'} is locked. Unlock it in the inspector to move or delete it.`;
   const deleteSelection = () => {
     if (!sel) return;
     if (sel.kind === 'object') commit({ objects: objects.filter((o) => o.id !== sel.id) });
@@ -602,7 +605,7 @@ export default function App() {
     else { pasteStep.current += 1; dx = 2 * pasteStep.current; dy = -2 * pasteStep.current; }
     if (c.kind === 'object') {
       const src = c.item;
-      const o: SiteObject = { ...src, id: uid(), name: copyName(src.name), x: clamp(src.x + dx), y: clamp(src.y + dy), events: [], status: src.status === 'existing' ? 'proposed' : src.status };
+      const o: SiteObject = { ...src, id: uid(), locked: undefined, name: copyName(src.name), x: clamp(src.x + dx), y: clamp(src.y + dy), events: [], status: src.status === 'existing' ? 'proposed' : src.status };
       const patch: Partial<DesignState> = {};
       if (o.type === 'pond') {
         const dug = digPond(grid, o.x, o.y, o.radius ?? opts.pondR, o.depth ?? opts.pondDepth);
@@ -612,7 +615,7 @@ export default function App() {
       setSel({ kind: 'object', id: o.id });
     } else {
       const src = c.item;
-      const f: Feature = { ...src, id: uid(), name: copyName(src.name), group: undefined, points: src.points.map(([x, y]) => [clamp(x + dx), clamp(y + dy)] as [number, number]) };
+      const f: Feature = { ...src, id: uid(), locked: undefined, name: copyName(src.name), group: undefined, points: src.points.map(([x, y]) => [clamp(x + dx), clamp(y + dy)] as [number, number]) };
       if (f.status === 'existing') f.status = 'proposed';
       const patch: Partial<DesignState> = {};
       if (f.kind === 'swale' || f.kind === 'berm') {
@@ -697,7 +700,7 @@ export default function App() {
   };
   const editShape: EditShape | null = useMemo(() => {
     const f = tool === 'select' && sel?.kind === 'feature' ? features.find((g) => g.id === sel.id) : undefined;
-    if (!f || !EDITABLE_KINDS.includes(f.kind) || f.group === 'auto') return null;
+    if (!f || f.locked || !EDITABLE_KINDS.includes(f.kind) || f.group === 'auto') return null;
     const visible = f.kind === 'fence' || f.kind === 'path' ? settings.layers.paths : f.kind === 'boundary' ? true : settings.layers.zones;
     return visible ? { id: f.id, ...editNodes(f) } : null;
   }, [tool, sel, features, settings.layers.paths, settings.layers.zones]);
@@ -1051,6 +1054,7 @@ export default function App() {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !window.getSelection()?.toString()) {
         const k = e.key.toLowerCase();
         if (k === 'c' && sel) { if (copySelection()) e.preventDefault(); return; }
+        if (k === 'x' && sel && selLocked) { e.preventDefault(); say(lockedMsg); return; }
         if (k === 'x' && sel) { if (copySelection(true)) { e.preventDefault(); deleteSelection(); say('Cut. Point at the ground and paste it back where you want it.'); } return; }
         if (k === 'v' && clipboard.current) { e.preventDefault(); pasteClipboard(); return; }
         if (k === 'd' && sel) { e.preventDefault(); duplicateSelection(); return; }
@@ -1064,7 +1068,7 @@ export default function App() {
       if (e.key === 'Backspace' && zoneDraft.length) { e.preventDefault(); setZoneDraft((d) => d.slice(0, -1)); return; }
       // while drawing corners, Backspace only ever takes corners back: one press too many never deletes the line just drawn
       if (e.key === 'Backspace' && (straight || tool === 'zone' || tool === 'paddock' || tool === 'boundary')) { e.preventDefault(); return; }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && sel) { e.preventDefault(); deleteSelection(); return; }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && sel) { e.preventDefault(); if (selLocked) say(lockedMsg); else deleteSelection(); return; }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const t = TOOLS.find((x) => x.key === e.key.toLowerCase());
       if (t) setTool(t.id);
