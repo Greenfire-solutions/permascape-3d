@@ -40,7 +40,28 @@ export interface SiteObject {
   crop?: string; // garden beds: the library id of what is growing in it
   status?: Status; // existing on the land, or proposed by the design (the default)
   phase?: number; // build year: 1, 2 or 3
+  // buildings: the roof. Left out means a 30 degree gable in red brown, the original look.
+  roofStyle?: RoofStyle;
+  roofPitch?: RoofPitch; // degrees; ignored for a flat roof
+  roofColor?: string;
 }
+
+export type RoofStyle = 'gable' | 'shed' | 'flat';
+export type RoofPitch = 15 | 30 | 45;
+
+/** Common roofing colours, offered as swatches on a building. The first is the default. */
+export const ROOF_COLORS: { color: string; name: string }[] = [
+  { color: '#7c3f2c', name: 'Red brown tile' },
+  { color: '#b4532a', name: 'Terracotta' },
+  { color: '#5a4030', name: 'Brown' },
+  { color: '#3a3d42', name: 'Charcoal' },
+  { color: '#1f2124', name: 'Black' },
+  { color: '#5b6670', name: 'Slate grey' },
+  { color: '#a7adb2', name: 'Galvanised steel' },
+  { color: '#2f5a3c', name: 'Forest green' },
+  { color: '#2f4f6f', name: 'Blue' },
+  { color: '#c9b48a', name: 'Sand' },
+];
 
 export type Status = 'existing' | 'proposed';
 
