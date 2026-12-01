@@ -706,7 +706,7 @@ const LAYER_LABELS: Record<LayerId, string> = {
   existing: 'Roads, buildings and streams on the map', hazards: 'Flood areas and wetlands',
 };
 
-export function LayersPanel({ s, set, counts, hasSatellite, onClearAll }: { s: Settings; set: (p: Partial<Settings>) => void; counts: Record<LayerId, number>; hasSatellite: boolean; onClearAll: () => void }) {
+export function LayersPanel({ s, set, counts, onClearAll }: { s: Settings; set: (p: Partial<Settings>) => void; counts: Record<LayerId, number>; onClearAll: () => void }) {
   return (
     <SidebarPanel title="Layers and display" icon={Layers}>
       <div className="space-y-1.5">
@@ -724,8 +724,6 @@ export function LayersPanel({ s, set, counts, hasSatellite, onClearAll }: { s: S
         <p className="text-[11px] text-zinc-500">Walk the client through the build one year at a time. Existing things always show.</p>
       </div>
       <div className="pt-2 border-t border-zinc-800 space-y-3">
-        <Toggle id="sat" label={hasSatellite ? 'Satellite photo' : 'Satellite photo (none for this site)'} checked={s.satellite && hasSatellite} onChange={(v) => set({ satellite: v })} />
-        {s.satellite && hasSatellite && <Slider label="Photo opacity" value={s.imageOpacity} min={0} max={1} step={0.05} onChange={(v) => set({ imageOpacity: v })} display={`${Math.round(s.imageOpacity * 100)}%`} />}
         <Toggle id="grid" label="Measuring grid" checked={s.grid} onChange={(v) => set({ grid: v })} />
         <Slider label="Vertical exaggeration" value={s.exaggeration} min={0.5} max={5} step={0.1} onChange={(v) => set({ exaggeration: v })} display={`${s.exaggeration.toFixed(1)}x`} />
         <Segmented value={s.units} onChange={(u) => set({ units: u })} options={[{ id: 'imperial', label: 'Feet, acres, gallons' }, { id: 'metric', label: 'Metres, hectares, litres' }]} />

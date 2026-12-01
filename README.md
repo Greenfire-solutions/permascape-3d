@@ -21,7 +21,8 @@ the built-in AI designer, can draw a whole first design or answer questions abou
   card that carries the live review score and its top warnings, and the design summary),
   Analyze (overlays including the soil map, sectors, wind rose), Site (land, climate, soil,
   existing conditions), Tasks (the season watch, this month's jobs grouped by plant kind, the
-  journal), Layers (including "show the design as built by year 1, 2 or 3").
+  journal), Layers (your own pictures under the design, and "show the design as built by
+  year 1, 2 or 3").
 - **Plants**: the 206-plant library, each judged against your climate, with search, layer and
   function filters, the planting calendar for your land, and one-press Plant, Guild or Hedgerow.
 - **Calendar**: the next twelve months of jobs from every plant and bed (formative pruning,
@@ -145,6 +146,25 @@ Projects are JSON files in `data/projects`.
 - **Edit corners**: select a fence, path, zone, paddock or the property line to drag its
   corners, pull a new corner out of the amber dot on any side, and double-click (or Alt-click) a
   corner to remove it. Each edit is one undo step.
+- **Your own pictures under the design** (Layers tab, or when building a new site): lay a drone
+  photo, a scanned plan or a hand sketch over the land, in place of or on top of the satellite
+  photo. The pictures are a stack (the satellite photo is one of them): reorder, hide, fade,
+  lock or remove each one. Zones, paths and contours always stay above the pictures, in the 3D
+  view, the plan drawing and the report. **Align** draws the picture over everything: drag
+  inside it to move it, the white corners to resize it (or, with **Pull corners**, to move each
+  corner on its own and straighten a photo taken at an angle), the amber dot to turn it (Shift
+  for 15° steps), or type the turn and width. **Match points** opens your picture side by side
+  with the map: the map side shows one other picture at a time (the satellite photo, another of
+  your pictures, or the bare land with the design), switched from a list. Both sides zoom and
+  pan. Click a spot on one side and the same spot on the other, in either order; each pair
+  gets a number and colour, and any point can be dragged to fine-tune it. Two pairs line it up
+  keeping its shape; with "Allow perspective", three pairs may also skew it and four or more
+  straighten a photo taken at an angle. "Show the fit" lays the result on the map side, with
+  how well the points agree; the matched points are kept, so matching can be picked up again. Pictures are reduced to
+  4096 pixels across and stored beside the project in `projects/<id>.images/`; they travel
+  inside an exported project file and with Save as a copy. Every change is one undo step. A
+  picture is drawn into the same 2048 pixel ground texture as everything else (about 10 cm
+  per pixel on a 200 m site), and the part outside the site square is not shown.
 
 ## The professional layer (third build)
 

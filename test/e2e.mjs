@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PNG } from 'pngjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PERMASCAPE_TEST_PORT || 8142), B = `http://127.0.0.1:${PORT}`;
@@ -471,6 +472,95 @@ try {
   await shot('07-report');
   await clickText('button', 'Close');
 
+  console.log('\n== your own pictures under the design ==');
+  {
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await pickTool('select');
+    await clickSel('[data-tab=layers]');
+    check('the layers tab lists the satellite photo as a picture', !!(await until(`!!document.querySelector('[data-image-layer=satellite]')`, 3000)));
+    // a 400 by 300 test picture: a checker pattern with a red top-left corner, so any mirror or turn would show
+    const png = new PNG({ width: 400, height: 300 });
+    for (let y = 0; y < 300; y++) for (let x = 0; x < 400; x++) {
+      const i = (y * 400 + x) * 4, red = x < 80 && y < 60, on = ((x >> 5) + (y >> 5)) % 2;
+      png.data[i] = red ? 230 : on ? 240 : 40; png.data[i + 1] = red ? 30 : on ? 240 : 90; png.data[i + 2] = red ? 30 : on ? 220 : 50; png.data[i + 3] = 255;
+    }
+    const picFile = path.join(DATA, 'drone-test.png');
+    fs.writeFileSync(picFile, PNG.sync.write(png));
+    const { root } = await send('DOM.getDocument', { depth: -1, pierce: true });
+    const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-image-input]' });
+    await send('DOM.setFileInputFiles', { nodeId, files: [picFile] });
+    check('the picture is added on top of the stack and opens to be aligned', !!(await until(`window.__ps.images.length === 2 && window.__ps.images[1].kind === 'custom' && window.__ps.images[1].loaded && window.__ps.align?.id === window.__ps.images[1].id`, 15000)));
+    await sleep(600);
+    const pic = () => js('window.__ps.images.find((l) => l.kind === "custom")');
+    const mid = (q) => [(q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4];
+    const close = (a, b, tol = 0.8) => Math.hypot(a[0] - b[0], a[1] - b[1]) <= tol;
+    let p0 = await pic();
+    check('it fills most of the site with its own proportions, north up', Math.abs((p0.corners[1][0] - p0.corners[0][0]) - 180) < 0.01 && Math.abs((p0.corners[0][1] - p0.corners[3][1]) - 135) < 0.01, JSON.stringify(p0.corners[0]));
+    const files = fs.readdirSync(path.join(DATA, 'projects')).filter((f) => f.endsWith('.images'));
+    check('the picture file is stored beside the project', files.length === 1 && fs.readdirSync(path.join(DATA, 'projects', files[0])).length === 1);
+    await shot('08-picture-added');
+
+    const c0 = mid(p0.corners);
+    await drag([c0, [c0[0] + 12, c0[1] + 6]]);
+    let p1 = await pic();
+    check('dragging inside the picture moves it', close(mid(p1.corners), [c0[0] + 12, c0[1] + 6]), JSON.stringify(mid(p1.corners).map((v) => +v.toFixed(2))));
+
+    await clickText('button', 'Pull corners');
+    const br = p1.corners[2];
+    await drag([br, [br[0] + 8, br[1] - 5]]);
+    const p2 = await pic();
+    check('"Pull corners" moves one corner on its own', close(p2.corners[2], [br[0] + 8, br[1] - 5]) && close(p2.corners[0], p1.corners[0], 0.01) && close(p2.corners[1], p1.corners[1], 0.01), JSON.stringify(p2.corners[2].map((v) => +v.toFixed(2))));
+    await clickText('button', 'Square it up');
+    const p3 = await until(`(() => { const q = window.__ps.images.find((l) => l.kind === 'custom').corners; const w = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), h = Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]); return Math.abs(w / h - 4 / 3) < 0.001 && q; })()`, 3000);
+    check('"Square it up" makes it a true rectangle again', !!p3);
+    await js(`(() => { const el = document.querySelector('[data-align-turn]'); el.focus(); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, '30'); el.dispatchEvent(new Event('input', { bubbles: true })); el.blur(); })()`);
+    const turned = await until(`(() => { const q = window.__ps.images.find((l) => l.kind === 'custom').corners; const a = ((-Math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0]) * 180 / Math.PI) + 360) % 360; return Math.abs(a - 30) < 0.01 && a; })()`, 3000);
+    check('typing a turn of 30° turns it clockwise', !!turned, String(turned));
+    await clickText('button', 'Resize and turn');
+
+    // match points, side by side: two spots on the picture, each found again 4 m east and 3 m north on the map
+    const before = await pic();
+    await clickSel('[data-align-match]');
+    check('match points opens the picture and the map side by side', !!(await until(`!!document.querySelector('[data-match-modal] [data-match-pane=picture]') && !!document.querySelector('[data-match-pane=map]') && !!window.__psMatch`, 3000)));
+    const refs = await js(`[...document.querySelector('[data-match-ref]').options].map((o) => o.value)`);
+    check('the map side offers the other pictures, one at a time, and the bare land', refs.length === 2 && refs[0] === 'satellite' && refs[1] === 'design', refs.join(','));
+    await js(`(() => { const s = document.querySelector('[data-match-ref]'); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set; set.call(s, 'design'); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    check('the map side can switch to another layer', (await js(`document.querySelector('[data-match-ref]').value`)) === 'design');
+    await js(`(() => { const s = document.querySelector('[data-match-ref]'); const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set; set.call(s, 'satellite'); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(300);
+    // on a rectangle a picture pixel lands at the bilinear point
+    const at = (q, u, v) => {
+      const top = [q[0][0] + (q[1][0] - q[0][0]) * u, q[0][1] + (q[1][1] - q[0][1]) * u], bot = [q[3][0] + (q[2][0] - q[3][0]) * u, q[3][1] + (q[2][1] - q[3][1]) * u];
+      return [top[0] + (bot[0] - top[0]) * v, top[1] + (bot[1] - top[1]) * v];
+    };
+    const spots = [[100, 90], [300, 210]];
+    for (const [k, [x, y]] of spots.entries()) {
+      const g = at(before.corners, x / 400, y / 300);
+      const sp = await js(`window.__psMatch.picture(${x}, ${y})`), sm = await js(`window.__psMatch.map(${g[0] + 4}, ${g[1] + 3})`);
+      // the first pair picture first, the second map first: either order works
+      if (k === 0) { await clickAt(sp.x, sp.y); await clickAt(sm.x, sm.y); } else { await clickAt(sm.x, sm.y); await clickAt(sp.x, sp.y); }
+    }
+    check('two matched pairs make a fit that keeps the shape', !!(await until(`document.querySelectorAll('[data-match-pair]').length === 2 && document.querySelector('[data-match-fit]').textContent.includes('moved, turned and resized')`, 3000)), await js(`document.querySelector('[data-match-fit]').textContent`));
+    await shot('09-match-points');
+    await clickSel('[data-match-apply]');
+    check('the window closes on Use this fit', !!(await until(`!document.querySelector('[data-match-modal]') && window.__ps.matching === null`, 3000)));
+    const p4 = await pic();
+    check('the fit moves the picture onto the matched spots', close(mid(p4.corners), [mid(before.corners)[0] + 4, mid(before.corners)[1] + 3], 0.5), JSON.stringify(mid(p4.corners).map((v) => +v.toFixed(2))));
+    check('the matched points are kept with the picture', p4.matches === 2);
+    const stepBefore = (await state()).step;
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 4, windowsVirtualKeyCode: 90 });
+    check('one Undo takes the whole fit back', !!(await until(`window.__ps.step === ${stepBefore - 1}`, 2000)) && close(mid((await pic()).corners), mid(before.corners), 0.01));
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 12, windowsVirtualKeyCode: 90 });
+    await clickSel('[data-align-done]');
+    check('Done ends aligning', !!(await until(`window.__ps.align === null`, 2000)));
+
+    await js(`document.querySelector('[data-image-layer]:not([data-image-layer=satellite]) [data-image-down]').click()`);
+    check('the picture moves under the satellite photo', !!(await until(`window.__ps.images[0].kind === 'custom' && window.__ps.images[1].kind === 'satellite'`, 2000)));
+    await js(`document.querySelector('[data-image-layer=satellite] [data-image-eye]').click()`);
+    check('the satellite photo can be hidden', !!(await until(`window.__ps.images.find((l) => l.kind === 'satellite').visible === false`, 2000)));
+    await shot('10-picture-under-design');
+  }
+
   console.log('\n== save and reload ==');
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 's', code: 'KeyS', modifiers: 4, windowsVirtualKeyCode: 83 });
   check('save finishes', !!(await until(`window.__ps.saveState === 'saved' && !window.__ps.dirty`, 20000)), JSON.stringify(await js('({ s: window.__ps.saveState, d: window.__ps.dirty, a: document.activeElement && document.activeElement.tagName })')));
@@ -481,6 +571,8 @@ try {
   const after = await state();
   check('every element and feature survived', after.objects.length === before.objects.length && after.features.length === before.features.length);
   check('renamed plant kept its name and journal', after.objects.some((o) => o.name === 'Grandma apple' && o.events.length >= 2));
+  check('the pictures came back in their order, placed, hidden or shown', !!(await until(`window.__ps.images.length === 2 && window.__ps.images[0].kind === 'custom' && window.__ps.images[0].loaded && window.__ps.images[1].visible === false`, 10000))
+    && JSON.stringify((await state()).images[0].corners) === JSON.stringify(before.images[0].corners));
 
   console.log('\n== exports ==');
   const glbSize = await js(`(async () => { const ok = []; const orig = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { ok.push(this.download); }; [...document.querySelectorAll('button')].find(b => b.textContent === 'File').click(); await new Promise(r => setTimeout(r, 100)); [...document.querySelectorAll('button')].find(b => b.textContent.includes('Export 3D model')).click(); await new Promise(r => setTimeout(r, 20000)); HTMLAnchorElement.prototype.click = orig; return ok.join(',') || document.body.textContent.match(/Export failed[^.]*|Building the 3D model file/)?.[0] || 'nothing'; })()`);

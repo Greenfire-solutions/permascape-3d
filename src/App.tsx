@@ -23,7 +23,11 @@ import { SPECIES, LAYER_NAMES, zoneFit } from './lib/plants';
 import { advise } from './lib/advisor';
 import type { AiAction, AiTurn } from './lib/types';
 import { Ring, Segmented } from './components/ui';
-import Viewport3D, { Tool, ViewportHandle, OverlayLine, WaterSettings, PLACE_TOOLS, LINE_TOOLS, EditShape, Mods } from './components/Viewport3D';
+import Viewport3D, { Tool, ViewportHandle, OverlayLine, WaterSettings, PLACE_TOOLS, LINE_TOOLS, EditShape, Mods, AlignImage } from './components/Viewport3D';
+import { ImageLayersPanel, AlignBar, AlignMode } from './components/ImageLayers';
+import MatchPoints, { MatchRef } from './components/MatchPoints';
+import { initialLayers, fitToSite, squareUp, Quad } from './lib/imageLayers';
+import { prepareUpload, uploadImage, pruneImages, copyImages, embedImages, unpackImages, loadImage, imageUrl, warpToSite } from './lib/imageWarp';
 import { EDITABLE_KINDS, editNodes, storedPoints, snapPoint, lockAngle, simplify, dedupe, Pt } from './lib/drawing';
 import StartDialog from './components/StartDialog';
 import Report from './components/Report';
@@ -37,13 +41,13 @@ import { Menu } from './components/ui';
 import { LIBRARY_BY_ID } from './lib/library';
 import { buildSiteClimate, microclimate, ZoneConditions, Advice, jobsBetween } from './lib/advisor';
 import type { Species } from './lib/library';
-import type { DesignState, Feature, Project, Settings, SiteObject, LayerId, ObjectType } from './lib/types';
+import type { DesignState, Feature, Project, Settings, SiteObject, LayerId, ObjectType, ImageLayer } from './lib/types';
 import { DEFAULT_SETTINGS, LAYER_OF } from './lib/types';
 import {
   Grid, heightAt, slopeAspectAt, compassName, contourThrough, applyEarthwork, digPond, terrainStats, slopeGrid,
   pointInPolygon, polygonArea, distanceToPolyline, polylineLength, gradientAt, compassName as compass,
 } from './lib/terrain';
-import { composeMap, Analysis, ZONE_COLORS, ZONE_NAMES, TEX } from './lib/mapTexture';
+import { composeMap, Analysis, ZONE_COLORS, ZONE_NAMES, TEX, GroundImage } from './lib/mapTexture';
 import { SPECIES_BY_ID } from './lib/plants';
 import { sunPosition, siteInstant } from './lib/sun';
 import { ModelContext, footprint, shadeHeight } from './lib/models';
@@ -162,6 +166,13 @@ export default function App() {
   const [catchment, setCatchment] = useState<any>(null);
   const [panelOpen, setPanelOpen] = useState(false); // the side panel on a phone
   const [planImg, setPlanImg] = useState('');
+  // your own pictures under the design: which one is being lined up, and the loaded pictures by file
+  const [align, setAlign] = useState<{ id: string; mode: AlignMode } | null>(null);
+  const [matching, setMatching] = useState<string | null>(null); // the picture open in the Match points window
+  const [imgEls, setImgEls] = useState<Record<string, HTMLImageElement | 'error'>>({});
+  const loadingImgs = useRef(new Set<string>());
+  const warpCache = useRef(new Map<string, HTMLCanvasElement>());
+  const [pendingImage, setPendingImage] = useState<File | null>(null);
   const boundaryInput = useRef<HTMLInputElement>(null);
   useEffect(() => { fetchProfile().then((p) => { setCurrency(p.currency); setProfile(p); }).catch(() => {}); }, [workspace]);
   useEffect(() => { fetch('/api/ai/status').then((r) => r.json()).then((j) => setAiAvailable(!!j.available)).catch(() => setAiAvailable(false)); }, []);
@@ -179,7 +190,7 @@ export default function App() {
   const setSettings = (p: Partial<Settings>) => { setSettingsState((s) => ({ ...s, ...p })); setDirty(true); };
   const setOpts = (p: Partial<ToolOpts>) => setOptsState((s) => ({ ...s, ...p }));
   const setWater = (p: Partial<WaterSettings>) => setWaterState((s) => ({ ...s, ...p }));
-  const setTool = (t: Tool) => { setToolState(t); setMeasure([]); setZoneDraft([]); if (t !== 'select') setSel(null); setTab('inspect'); setWorkspace(null); };
+  const setTool = (t: Tool) => { setToolState(t); setMeasure([]); setZoneDraft([]); if (t !== 'select') setSel(null); setTab('inspect'); setWorkspace(null); setAlign(null); };
 
   const grid: Grid | null = useMemo(() => (design && site ? { heights: design.heights, n: site.n, size: site.size } : null), [design?.heights, site?.n, site?.size]);
   const stats = useMemo(() => (grid ? terrainStats(grid, original) : null), [grid, original]);
@@ -195,9 +206,10 @@ export default function App() {
   const sun = useMemo(() => sunPosition(siteInstant(viewDay, hour, lon), lat, lon), [viewDay, hour, lat, lon]);
 
   // ---------------------------------------------------------------- history
-  const commit = useCallback((patch: Partial<DesignState>, key?: string) => {
+  const commit = useCallback((change: Partial<DesignState> | ((cur: DesignState) => Partial<DesignState>), key?: string) => {
     setHist((h) => {
       const cur = h.stack[h.step];
+      const patch = typeof change === 'function' ? change(cur) : change;
       const next = { ...cur, ...patch };
       // the measured sun and wind sectors radiate from the home: when it moves, they move with it
       if (patch.objects) next.features = followHome(next.objects, next.features);
@@ -221,7 +233,11 @@ export default function App() {
     const heights = b64ToF32(p.heights);
     setProject(p);
     setOriginal(b64ToF32(p.originalHeights));
-    setHist({ stack: [{ heights, objects: p.objects || [], features: p.features || [] }], step: 0 });
+    const images = initialLayers(p);
+    setHist({ stack: [{ heights, objects: p.objects || [], features: p.features || [], images }], step: 0 });
+    setAlign(null);
+    // fresh from disk there is no undo history, so a stored picture no layer uses can go
+    pruneImages(p.id, images.filter((l) => l.file).map((l) => l.file!)).catch(() => {});
     setSettingsState({ ...DEFAULT_SETTINGS, ...p.settings, layers: { ...DEFAULT_SETTINGS.layers, ...(p.settings?.layers || {}) } });
     setSel(null); setToolState('select'); setMeasure([]); setZoneDraft([]); setLineDraft([]); setAnalysis({}); setDirty(false); setSaveState('saved');
     setWaterState((w) => ({ ...w, rain: false, clearToken: w.clearToken + 1 }));
@@ -243,7 +259,7 @@ export default function App() {
     if (!project || !design) return null;
     let thumb = project.thumb ?? null;
     if (withThumb) { try { thumb = viewport.current?.screenshot(360, 'image/jpeg') || thumb; } catch { /* keep the old one */ } }
-    return { ...project, settings, heights: f32ToB64(design.heights), objects: design.objects, features: design.features, thumb };
+    return { ...project, settings, heights: f32ToB64(design.heights), objects: design.objects, features: design.features, imageLayers: design.images, thumb };
   }, [project, design, settings]);
 
   const save = useCallback(async (manual = false) => {
@@ -270,10 +286,11 @@ export default function App() {
     listProjects().then((ps) => { if (ps[0]) openById(ps[0].id).then(() => setStart({ open: false })); }).catch(() => {});
   }, []);
 
-  const onCreated = async (p: Project, sat: HTMLCanvasElement | null) => {
+  const onCreated = async (p: Project, sat: HTMLCanvasElement | null, own?: File | null) => {
     await openProject(p, sat);
     try { await saveProject(p); } catch (e: any) { say(`Could not save the new project: ${e.message}`); }
-    if (p.site.lat != null) say('Your land is loaded with its real slope. Start with the Analysis overlays to read it.');
+    if (own) setPendingImage(own);
+    else if (p.site.lat != null) say('Your land is loaded with its real slope. Start with the Analysis overlays to read it.');
   };
 
   // ---------------------------------------------------------------- what is shown: the design as built by a year
@@ -282,17 +299,59 @@ export default function App() {
   const shownObjects = useMemo(() => (design ? (phaseShown >= 3 ? design.objects : design.objects.filter(inPhase)) : []), [design?.objects, phaseShown]);
   const shownFeatures = useMemo(() => (design ? (phaseShown >= 3 ? design.features : design.features.filter(inPhase)) : []), [design?.features, phaseShown]);
 
+  // ---------------------------------------------------------------- pictures under the design
+  const images: ImageLayer[] = design?.images || [];
+  useEffect(() => {
+    if (!project) return;
+    for (const l of images) {
+      const f = l.file;
+      if (l.kind !== 'custom' || !f || f in imgEls || loadingImgs.current.has(f)) continue;
+      loadingImgs.current.add(f);
+      loadImage(imageUrl(project.id, f))
+        .then((img) => setImgEls((m) => ({ ...m, [f]: img })))
+        .catch(() => { setImgEls((m) => ({ ...m, [f]: 'error' })); say(`Could not load the picture "${l.name}".`); })
+        .finally(() => loadingImgs.current.delete(f));
+    }
+  }, [images, project?.id]);
+  /** One picture stretched over the whole site square, north up (null while it loads). */
+  const siteCanvas = useCallback((l: ImageLayer): HTMLCanvasElement | null => {
+    if (l.kind === 'satellite') return satellite;
+    const el = l.file ? imgEls[l.file] : undefined;
+    if (!el || el === 'error' || !l.corners || !site) return null;
+    const key = `${l.file}|${site.size}|${l.corners.flat().join(',')}`;
+    let c = warpCache.current.get(key);
+    if (!c) {
+      try { c = warpToSite(el, l.corners, site.size, TEX); } catch (e: any) { say(`Could not draw "${l.name}": ${e.message}`); return null; }
+      warpCache.current.set(key, c);
+    }
+    return c;
+  }, [satellite, imgEls, site?.size]);
+  /** The visible pictures, bottom to top. */
+  const groundImages = useCallback((skip?: string | null): GroundImage[] => {
+    const out: GroundImage[] = [];
+    for (const l of images) {
+      if (!l.visible || l.id === skip) continue;
+      const c = siteCanvas(l);
+      if (c) out.push({ img: c, opacity: l.opacity });
+    }
+    return out;
+  }, [images, siteCanvas]);
+
   // ---------------------------------------------------------------- map texture
   useEffect(() => {
     if (!grid) return;
     const t = window.setTimeout(() => {
       let a = analysis;
       if (settings.overlay === 'slope' || settings.overlay === 'aspect') { const s = slopeGrid(grid); a = { ...a, slope: s.slope, aspect: s.aspect }; }
-      composeMap(mapCanvas, grid, satellite, settings, a, shownFeatures, sel?.kind === 'feature' ? sel.id : null, site?.surroundings);
+      // the picture being lined up is drawn over everything by the 3D view instead
+      composeMap(mapCanvas, grid, groundImages(align?.id), settings, a, shownFeatures, sel?.kind === 'feature' ? sel.id : null, site?.surroundings);
+      // keep only the stretched pictures some layer still uses (each is 16 MB)
+      const live = new Set(images.filter((l) => l.corners).map((l) => `${l.file}|${site?.size}|${l.corners!.flat().join(',')}`));
+      for (const k of warpCache.current.keys()) if (!live.has(k)) warpCache.current.delete(k);
       setMapVersion((v) => v + 1);
     }, 20);
     return () => window.clearTimeout(t);
-  }, [grid, satellite, settings, analysis, shownFeatures, sel, site?.surroundings]);
+  }, [grid, groundImages, align?.id, settings, analysis, shownFeatures, sel, site?.surroundings]);
 
   // ---------------------------------------------------------------- the public maps: flood, wetlands, streams, soils, roads
   const loadSurroundings = useCallback(async (force = false) => {
@@ -405,6 +464,109 @@ export default function App() {
     else commit({ features: features.filter((f) => f.id !== sel.id) });
     setSel(null);
   };
+
+  // ---------------------------------------------------------------- pictures: add, change, reorder, align, match
+  const updateImage = (id: string, p: Partial<ImageLayer>, key?: string) =>
+    commit((cur) => ({ images: (cur.images || []).map((l) => (l.id === id ? { ...l, ...p } : l)) }), key);
+  /** dir 1 moves it up the stack (drawn later, on top) */
+  const moveImage = (id: string, dir: 1 | -1) => commit((cur) => {
+    const list = [...(cur.images || [])], i = list.findIndex((l) => l.id === id), j = i + dir;
+    if (i < 0 || j < 0 || j >= list.length) return {};
+    [list[i], list[j]] = [list[j], list[i]];
+    return { images: list };
+  });
+  const deleteImage = (id: string) => {
+    if (align?.id === id) setAlign(null);
+    commit((cur) => ({ images: (cur.images || []).filter((l) => l.id !== id) }));
+    say('Picture removed. Undo brings it back.');
+  };
+  const startAlign = (id: string) => {
+    const l = images.find((x) => x.id === id);
+    if (!l?.corners) return;
+    if (l.locked) { say('That picture is locked. Unlock it to move it.'); return; }
+    keepLineDraft(false);
+    setToolState('select'); setSel(null); setMeasure([]); setZoneDraft([]); setWorkspace(null); setPermie(false); setAiPreview(null);
+    if (!l.visible) updateImage(id, { visible: true });
+    setAlign({ id, mode: align?.id === id ? align.mode : 'fit' });
+  };
+  const openMatch = (id: string) => {
+    const l = images.find((x) => x.id === id);
+    if (!l?.corners || !l.file) return;
+    if (l.locked) { say('That picture is locked. Unlock it to move it.'); return; }
+    if (!(imgEls[l.file] instanceof HTMLImageElement)) { say('That picture is still loading.'); return; }
+    setMatching(id);
+  };
+  const addImage = async (file: File) => {
+    if (!project || !site) return;
+    setBusy('reading your picture');
+    try {
+      const prep = await prepareUpload(file);
+      const name = `${uid().toLowerCase().replace(/[^a-z0-9-]/g, '')}.${prep.ext}`;
+      await uploadImage(project.id, name, prep.blob);
+      const url = URL.createObjectURL(prep.blob);
+      const img = await loadImage(url).finally(() => URL.revokeObjectURL(url));
+      setImgEls((m) => ({ ...m, [name]: img }));
+      const layer: ImageLayer = {
+        id: uid(), kind: 'custom', name: file.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'My picture', file: name, px: prep.px,
+        visible: true, opacity: 0.6, corners: fitToSite(prep.px, site.size),
+      };
+      commit((cur) => ({ images: [...(cur.images || []), layer] }));
+      keepLineDraft(false);
+      setToolState('select'); setSel(null); setMeasure([]); setZoneDraft([]); setWorkspace(null);
+      setAlign({ id: layer.id, mode: 'fit' });
+      setTab('layers'); setPanelOpen(false);
+      viewport.current?.setView('top');
+      say('Drag the picture to move it, the white corners to resize it, the amber dot to turn it. Or use Match points to line it up side by side.');
+    } catch (e: any) { say(`Could not add that picture: ${e.message}`); }
+    setBusy(null);
+  };
+  // a picture chosen with a new site arrives once the site is open
+  useEffect(() => { if (pendingImage && project && design && site) { const f = pendingImage; setPendingImage(null); addImage(f); } }, [pendingImage, project?.id, !!design]);
+  // undo can take away the picture being aligned
+  useEffect(() => { if (align && !images.some((l) => l.id === align.id && l.corners)) setAlign(null); }, [align, images]);
+
+  const alignLayer = align ? images.find((l) => l.id === align.id) : undefined;
+  const alignEl = alignLayer?.file ? imgEls[alignLayer.file] : undefined;
+  const alignCorners: Quad | null = alignLayer?.corners ?? null;
+  const alignView: AlignImage | null = useMemo(() => {
+    if (!align || !alignLayer || !alignCorners || !alignEl || alignEl === 'error') return null;
+    return { id: align.id, image: alignEl, corners: alignCorners, opacity: alignLayer.opacity, mode: align.mode };
+  }, [align, alignLayer, alignCorners, alignEl]);
+
+  // ---- the Match points window: the picture beside one other picture at a time
+  const matchLayer = matching ? images.find((l) => l.id === matching) : undefined;
+  const matchEl = matchLayer?.file ? imgEls[matchLayer.file] : undefined;
+  useEffect(() => { if (matching && !matchLayer) setMatching(null); }, [matching, matchLayer]);
+  const matchRefs = useMemo((): MatchRef[] => {
+    if (!matching || !grid || !site) return [];
+    // the other pictures, top of the stack first, the ones on show before the hidden ones
+    const others = [...images].reverse().filter((l) => l.id !== matching);
+    const refs: MatchRef[] = [];
+    for (const l of [...others.filter((l) => l.visible), ...others.filter((l) => !l.visible)]) {
+      const c = siteCanvas(l);
+      if (c) refs.push({ id: l.id, name: l.visible ? l.name : `${l.name} (hidden)`, canvas: c });
+    }
+    // and always the land itself: shaded relief, contours, zones, paths and the property line
+    const land = document.createElement('canvas');
+    land.width = land.height = TEX;
+    composeMap(land, grid, [], { ...settings, overlay: 'none', contours: true }, {}, shownFeatures, null, site.surroundings);
+    refs.push({ id: 'design', name: 'The land and the design (no picture)', canvas: land });
+    return refs;
+  }, [matching]);
+  const applyMatch = (corners: Quad, pairs: { px: [number, number]; map: [number, number] }[]) => {
+    if (!matching) return;
+    updateImage(matching, { corners, matches: pairs });
+    setMatching(null);
+    say(`Lined up from ${pairs.length} matched points. Undo takes it back.`);
+  };
+  const satThumb = useMemo(() => {
+    if (!satellite) return null;
+    const c = document.createElement('canvas'); c.width = c.height = 80;
+    c.getContext('2d')!.drawImage(satellite, 0, 0, 80, 80);
+    return c.toDataURL('image/jpeg', 0.8);
+  }, [satellite]);
+  const satLayer = images.find((l) => l.kind === 'satellite');
+  const satShown = !!satellite && !!satLayer?.visible;
 
   // ---------------------------------------------------------------- copy and paste
   // An in-app clipboard: one object or feature, pasted where the pointer is on the ground
@@ -872,6 +1034,12 @@ export default function App() {
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(true); return; }
       if (typing) return;
+      if (matching) return; // the Match points window has its own keys
+      if (align) {
+        // lining up a picture: Esc and Enter finish, and nothing else gets deleted meanwhile
+        if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); setAlign(null); return; }
+        if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); return; }
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !window.getSelection()?.toString()) {
@@ -900,7 +1068,12 @@ export default function App() {
   });
 
   // ---------------------------------------------------------------- exports
-  const exportJson = () => { const p = buildProjectJson(false); if (p) download(`${p.id}.permascape.json`, new Blob([JSON.stringify(p)], { type: 'application/json' })); };
+  const exportJson = async () => {
+    const p = buildProjectJson(false);
+    if (!p) return;
+    // the pictures travel inside the file, so it opens complete on another Mac
+    try { const full = await embedImages(p); download(`${p.id}.permascape.json`, new Blob([JSON.stringify(full)], { type: 'application/json' })); } catch (e: any) { say(`Export failed: ${e.message}`); }
+  };
   const exportPng = () => { const d = viewport.current?.screenshot(); if (d) fetch(d).then((r) => r.blob()).then((b) => download(`${project?.id}.png`, b)); };
   const exportGlb = async () => {
     try { say('Building the 3D model file'); download(`${project?.id}.glb`, await viewport.current!.exportGLB()); } catch (e: any) { say(`Export failed: ${e.message}`); }
@@ -919,8 +1092,9 @@ export default function App() {
       if (!p.site || !p.heights || !p.originalHeights) throw new Error('not a Permascape project file');
       p.id = slugId(p.name || 'imported');
       p.version = 1;
-      await saveProject(p);
-      await openProject(p);
+      const clean = await unpackImages(p);
+      await saveProject(clean);
+      await openProject(clean);
       say(`Imported "${p.name}"`);
     } catch (e: any) { say(`Import failed: ${e.message}`); }
   };
@@ -928,6 +1102,7 @@ export default function App() {
     const p = buildProjectJson(true);
     if (!p) return;
     const copy = { ...p, id: slugId(p.name + ' copy'), name: p.name + ' (copy)', created: new Date().toISOString() };
+    try { await copyImages(p.id, copy.id, p.imageLayers); } catch (e: any) { say(`Could not copy the pictures: ${e.message}`); return; }
     await saveProject(copy);
     setProject(copy); setDirty(false); setSaveState('saved');
     say(`Saved as "${copy.name}"`);
@@ -1023,7 +1198,7 @@ export default function App() {
     if (!grid || !site || !project) return '';
     const ground = document.createElement('canvas');
     ground.width = ground.height = TEX;
-    composeMap(ground, grid, satellite, { ...settings, overlay: 'none', layers: { ...settings.layers, sectors: false } }, {}, shownFeatures, null, site.surroundings);
+    composeMap(ground, grid, groundImages(null), { ...settings, overlay: 'none', layers: { ...settings.layers, sectors: false } }, {}, shownFeatures, null, site.surroundings);
     const c = drawPlan(ground, site, shownObjects, shownFeatures, settings.units, {
       title: project.name, address: site.address, client: project.brief?.client, designer: profile.designer, business: profile.business, contact: profile.contact,
       date: new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }),
@@ -1234,7 +1409,9 @@ export default function App() {
   const units = settings.units;
 
   // read-only snapshot for the end-to-end test
-  (window as any).__ps = { project: project?.id, objects, features, step: hist.step, sel, tool, saveState, dirty, overlay: settings.overlay, analysis: { flow: !!analysis.flow, sun: !!analysis.sun }, busy };
+  (window as any).__ps = { project: project?.id, objects, features, step: hist.step, sel, tool, saveState, dirty, overlay: settings.overlay, analysis: { flow: !!analysis.flow, sun: !!analysis.sun }, busy,
+    images: images.map((l) => ({ id: l.id, kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, corners: l.corners, matches: l.matches?.length ?? 0, locked: !!l.locked, loaded: l.file ? imgEls[l.file] instanceof HTMLImageElement : true })),
+    align: align ? { id: align.id, mode: align.mode } : null, matching };
 
   const NAV: { id: Workspace | null; label: string; icon: any }[] = [
     { id: 'brief', label: 'Brief', icon: ClipboardList }, { id: null, label: 'Design', icon: MapIcon }, { id: 'plants', label: 'Plants', icon: BookOpen }, { id: 'calendar', label: 'Calendar', icon: CalendarDays },
@@ -1322,7 +1499,7 @@ export default function App() {
             { label: 'From the south', onClick: () => viewport.current?.setView('south') },
             { label: 'From the north', onClick: () => viewport.current?.setView('north') },
             { divider: true, label: '' },
-            { label: 'Satellite photo', checked: settings.satellite, onClick: () => setSettings({ satellite: !settings.satellite }) },
+            { label: 'Satellite photo', checked: !!satLayer?.visible, disabled: !satellite || !satLayer, onClick: () => satLayer && updateImage(satLayer.id, { visible: !satLayer.visible }) },
             { label: 'Contour lines', checked: settings.contours, onClick: () => setSettings({ contours: !settings.contours }) },
             { label: 'Sectors', checked: settings.layers.sectors, onClick: () => setSettings({ layers: { ...settings.layers, sectors: !settings.layers.sectors } }) },
             { label: 'Measuring grid', checked: settings.grid, onClick: () => setSettings({ grid: !settings.grid }) },
@@ -1356,13 +1533,22 @@ export default function App() {
               onHover={setHover}
               onMoveObject={(id, x, y) => commit({ objects: objects.map((o) => (o.id === id ? { ...o, x, y } : o)) })}
               onFlattenPick={(h) => { setOpts({ flattenHeight: +h.toFixed(2) }); say(`Flatten height set to ${fmtLen(site!.base + h, units)}`); }}
+              align={alignView} onAlign={(q) => align && updateImage(align.id, { corners: q })}
             />
           )}
           {!project && !start.open && <div className="absolute inset-0 flex items-center justify-center text-zinc-500">No project open.</div>}
           {project && <Toolbar tool={tool} onTool={setTool} />}
+          {align && alignLayer && alignCorners && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 no-print">
+              <AlignBar layer={alignLayer} corners={alignCorners} mode={align.mode} units={units}
+                onMode={(m) => setAlign({ ...align, mode: m })}
+                onCorners={(q) => updateImage(align.id, { corners: q })} onSquareUp={() => alignLayer.px && updateImage(align.id, { corners: squareUp(alignLayer.corners!, alignLayer.px) })}
+                onMatch={() => openMatch(align.id)} onDone={() => setAlign(null)} />
+            </div>
+          )}
 
           <div className="absolute top-3 left-[88px] space-y-2 pointer-events-none no-print max-w-sm">
-            {project && (
+            {project && !align && (
               <div className="glass px-3.5 py-2 rounded-xl text-xs text-zinc-200 shadow-glass flex items-center gap-2" data-hint>
                 {(() => { const t = TOOLS.find((x) => x.id === tool); return t ? <t.icon size={14} className="text-emerald-300 shrink-0" /> : null; })()}
                 <span><b className="font-semibold text-zinc-50">{TOOLS.find((x) => x.id === tool)?.name}.</b> {straight ? 'Click each corner. New lines snap onto the corners and sides already drawn.' : TOOL_HINTS[tool] || `Click to place: ${typeName(tool)}`}</span>
@@ -1395,7 +1581,7 @@ export default function App() {
           {toast && <div className="absolute bottom-24 left-1/2 -translate-x-1/2 glass px-4 py-2.5 rounded-2xl text-[13px] text-zinc-50 shadow-glass no-print z-40 animate-rise max-w-xl text-center" data-toast>{toast}</div>}
           {site && (
             <div className="absolute bottom-1 right-3 text-[9.5px] text-white/50 pointer-events-none no-print">
-              {site.lat != null ? 'Imagery © Esri, Maxar, Earthstar Geographics · Elevation USGS 3DEP / AWS Terrain Tiles · © OpenStreetMap' : 'Sandbox'}
+              {site.lat != null ? `${satShown ? 'Imagery © Esri, Maxar, Earthstar Geographics · ' : ''}Elevation USGS 3DEP / AWS Terrain Tiles · © OpenStreetMap` : 'Sandbox'}
             </div>
           )}
 
@@ -1521,19 +1707,28 @@ export default function App() {
                 {tab === 'site' && <SitePanel site={site} units={units} stats={stats} onResurvey={site.lat != null ? refreshSiteData : undefined} sc={siteClimate} onEditClimate={site.lat != null ? () => setClimateEdit(true) : undefined}
                   surroundings={site.lat != null ? <ExistingConditions site={site} units={units} reading={reading} onLoad={() => loadSurroundings(true)} onImportBuildings={importMappedBuildings} onBoundary={() => setTool('boundary')} hasBoundary={features.some((f) => f.kind === 'boundary')} onSoilMap={() => { setSettings({ overlay: 'soil' }); setTab('analyze'); }} /> : null} />}
                 {tab === 'tasks' && <TasksPanel objects={objects} ctx={modelCtx} viewDay={viewDay} sc={siteClimate} watch={watch} onToggle={toggleTask} onSelect={(id) => { setToolState('select'); setSel({ kind: objects.some((o) => o.id === id) ? 'object' : 'feature', id }); setTab('inspect'); }} />}
-                {tab === 'layers' && <LayersPanel s={settings} set={setSettings} counts={layerCounts} hasSatellite={!!satellite}
-                  onClearAll={() => { commit({ objects: [], features: [] }); setSel(null); say('Cleared. The shaped ground stays, and Undo brings everything back.'); }} />}
+                {tab === 'layers' && (
+                  <>
+                    <ImageLayersPanel layers={images} projectId={project.id} hasSatellite={!!satellite} satThumb={satThumb} realSite={site.lat != null} aligning={align?.id ?? null}
+                      onAdd={addImage} onChange={updateImage} onMove={moveImage} onDelete={deleteImage} onAlign={(id) => (align?.id === id ? setAlign(null) : startAlign(id))} onMatch={openMatch} />
+                    <LayersPanel s={settings} set={setSettings} counts={layerCounts}
+                      onClearAll={() => { commit({ objects: [], features: [] }); setSel(null); say('Cleared. The shaped ground stays, and Undo brings everything back.'); }} />
+                  </>
+                )}
               </>
             )}
           </div>
         </aside>
       </div>
 
+      {matchLayer && matchEl instanceof HTMLImageElement && site && (
+        <MatchPoints layer={matchLayer} image={matchEl} refs={matchRefs} siteSize={site.size} onApply={applyMatch} onClose={() => setMatching(null)} />
+      )}
       {start.open && <StartDialog key={start.query || 'start'} canClose={!!project} initialQuery={start.query} onClose={() => setStart({ open: false })} onOpenProject={openById} onCreated={onCreated} />}
       {guideZone && site && <ZoneGuide zone={guideZone} site={site} sc={siteClimate} zc={zoneCond[guideZone.id] ?? null} measuring={measuring} units={units} viewDate={viewDate} wild={wild}
         onZone={(z) => updateFeature(guideZone.id, { zone: z, name: ZONE_NAMES[z], color: undefined })} onPlace={placeFromGuide} onClose={() => setGuide(null)} onSiteSettings={() => setClimateEdit(true)} />}
       {climateEdit && site && <ClimateEdit site={site} onClose={() => setClimateEdit(false)} onSave={(o) => { setProject((p) => (p ? { ...p, site: { ...p.site, overrides: o } } : p)); setDirty(true); setClimateEdit(false); say('Your zone and frost dates now drive every planting date.'); }} />}
-      {report !== null && project && site && stats && <Report sc={siteClimate} name={project.name} site={site} objects={shownObjects} features={shownFeatures} stats={stats} units={units} image={report} plan={planImg} onClose={() => setReport(null)}
+      {report !== null && project && site && stats && <Report sc={siteClimate} satellite={satShown} name={project.name} site={site} objects={shownObjects} features={shownFeatures} stats={stats} units={units} image={report} plan={planImg} onClose={() => setReport(null)}
         brief={project.brief} goals={project.goals} prices={project.prices} water={project.water} profile={profile} proposal={project.proposal} slopeAt={slopeAt} wetAt={wetAt}
         onProposal={(t) => { setProject((p) => (p ? { ...p, proposal: t } : p)); setDirty(true); }}
         onDraft={aiAvailable === false ? undefined : async () => { const r = await askPermie({ mode: 'proposal', context: buildAiContext(), question: profile.designer ? `Sign it from ${profile.designer}${profile.business ? ` of ${profile.business}` : ''}.` : '' }); setProject((p) => (p ? { ...p, proposal: r.answer } : p)); setDirty(true); }} />}

@@ -35,6 +35,13 @@ const readBody = (req, limit = 60 * 1024 * 1024) => new Promise((resolve, reject
   req.on('error', reject);
 });
 
+const readRaw = (req, limit) => new Promise((resolve, reject) => {
+  const chunks = []; let size = 0;
+  req.on('data', (c) => { size += c.length; if (size > limit) { reject(Object.assign(new Error('That picture is too large'), { status: 413 })); req.destroy(); } else chunks.push(c); });
+  req.on('end', () => resolve(Buffer.concat(chunks)));
+  req.on('error', reject);
+});
+
 const num = (v, lo, hi) => {
   const n = Number(v);
   if (!Number.isFinite(n) || n < lo || n > hi) throw Object.assign(new Error(`bad number ${v}`), { status: 400 });
@@ -45,6 +52,11 @@ const projectFile = (id) => {
   if (!/^[a-z0-9-]{1,64}$/.test(id)) throw Object.assign(new Error('bad project id'), { status: 400 });
   return path.join(PROJECTS, id + '.json');
 };
+// a project's own pictures (drone photos, plans, sketches) live beside it: projects/<id>.images/
+const imageDir = (id) => { projectFile(id); return path.join(PROJECTS, id + '.images'); };
+const IMAGE_NAME = /^[a-z0-9-]{1,64}\.(jpg|png)$/;
+const IMAGE_TYPE = { jpg: 'image/jpeg', png: 'image/png' };
+const looksLike = (buf, ext) => ext === 'png' ? buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) : buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
 
 async function api(req, res, url) {
   const q = url.searchParams;
@@ -128,6 +140,41 @@ async function api(req, res, url) {
     return send(res, 200, { projects: list });
   }
 
+  const im = p.match(/^\/api\/projects\/([^/]+)\/images\/([^/]+)$/);
+  if (im) {
+    const dir = imageDir(im[1]);
+    if (im[2] === 'prune' && req.method === 'POST') {
+      // drops the pictures no layer uses any more (the app asks right after opening a project)
+      const keep = new Set((JSON.parse(await readBody(req, 64 * 1024)).keep || []).map(String));
+      let removed = 0;
+      if (fs.existsSync(dir)) for (const f of fs.readdirSync(dir)) if (IMAGE_NAME.test(f) && !keep.has(f)) { fs.unlinkSync(path.join(dir, f)); removed++; }
+      return send(res, 200, { ok: true, removed });
+    }
+    const name = im[2];
+    const ext = IMAGE_NAME.exec(name)?.[1];
+    if (!ext) return send(res, 400, { error: 'bad image name' });
+    const file = path.join(dir, name);
+    if (req.method === 'GET') {
+      if (!fs.existsSync(file)) return send(res, 404, { error: 'No such image' });
+      // a stored picture never changes under its name, so the browser may keep it
+      res.writeHead(200, { 'content-type': IMAGE_TYPE[ext], 'cache-control': 'private, max-age=31536000, immutable' });
+      return res.end(fs.readFileSync(file));
+    }
+    if (req.method === 'PUT') {
+      const buf = await readRaw(req, 40 * 1024 * 1024);
+      if (!looksLike(buf, ext)) return send(res, 400, { error: `not a ${ext.toUpperCase()} picture` });
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = file + '.tmp';
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, file);
+      return send(res, 200, { ok: true, bytes: buf.length });
+    }
+    if (req.method === 'DELETE') {
+      if (fs.existsSync(file)) fs.unlinkSync(file);
+      return send(res, 200, { ok: true });
+    }
+  }
+
   const pm = p.match(/^\/api\/projects\/([^/]+)$/);
   if (pm) {
     const file = projectFile(pm[1]);
@@ -146,7 +193,9 @@ async function api(req, res, url) {
       return send(res, 200, { ok: true, updated: body.updated });
     }
     if (req.method === 'DELETE') {
-      if (fs.existsSync(file)) fs.renameSync(file, file + '.deleted-' + Date.now());
+      const stamp = '.deleted-' + Date.now(), dir = imageDir(pm[1]);
+      if (fs.existsSync(file)) fs.renameSync(file, file + stamp);
+      if (fs.existsSync(dir)) fs.renameSync(dir, dir + stamp);
       return send(res, 200, { ok: true });
     }
   }

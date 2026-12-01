@@ -8,6 +8,7 @@ import { Grid, heightAt } from '../lib/terrain';
 import { buildObject, ModelContext } from '../lib/models';
 import { sunVector } from '../lib/sun';
 import { insertNode, removeNode, midpoints, Pt } from '../lib/drawing';
+import { Quad, squareToQuad, invert, groundToImage, onImage, centre, moveQuad, scaleQuad, rotateQuad, quadAngle, isConvex } from '../lib/imageLayers';
 
 export type Tool =
   | 'select' | 'raise' | 'lower' | 'smooth' | 'flatten' | 'berm' | 'swale' | 'contour'
@@ -27,6 +28,16 @@ export interface OverlayLine { points: [number, number][]; color: string; closed
 /** The corners of the selected line or shape, shown as handles you can drag. */
 export interface EditShape { id: string; nodes: Pt[]; closed: boolean }
 export interface Mods { shift: boolean; alt: boolean }
+
+/** A picture being lined up with the land: drawn over everything on the ground, with handles. */
+export interface AlignImage {
+  id: string;
+  image: HTMLImageElement | HTMLCanvasElement;
+  corners: Quad;
+  opacity: number;
+  /** 'fit' moves, turns and resizes it whole; 'corners' pulls each corner on its own */
+  mode: 'fit' | 'corners';
+}
 
 export interface WaterSettings {
   dropCount: number; speed: number; life: number; pooling: number; paused: boolean;
@@ -68,6 +79,8 @@ interface Props {
   onHover: (p: { x: number; y: number; shift?: boolean; alt?: boolean } | null) => void;
   onMoveObject: (id: string, x: number, y: number) => void;
   onFlattenPick: (h: number) => void;
+  align?: AlignImage | null;
+  onAlign?: (corners: Quad) => void;
 }
 
 const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
@@ -149,6 +162,33 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
     editLine.renderOrder = 39;
     scene.add(editLine);
 
+    // the picture being aligned: a second skin on the terrain whose shader stretches the picture
+    // onto its four corners, so dragging a handle only changes one matrix, never the texture
+    const alignMat = new THREE.ShaderMaterial({
+      uniforms: { map: { value: null }, hinv: { value: new THREE.Matrix3() }, opacity: { value: 1 } },
+      vertexShader: 'varying vec2 vLocal; void main() { vLocal = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `uniform sampler2D map; uniform mat3 hinv; uniform float opacity; varying vec2 vLocal;
+        void main() {
+          vec3 q = hinv * vec3(vLocal, 1.0);
+          if (q.z <= 0.0) discard;
+          vec2 uv = q.xy / q.z;
+          if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) discard;
+          vec4 c = texture2D(map, uv);
+          gl_FragColor = vec4(c.rgb, c.a * opacity);
+          #include <colorspace_fragment>
+        }`,
+      transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+    });
+    const alignMesh = new THREE.Mesh(terrain.geometry, alignMat);
+    alignMesh.rotation.x = -Math.PI / 2;
+    alignMesh.renderOrder = 10;
+    alignMesh.visible = false;
+    scene.add(alignMesh);
+    const alignGroup = new THREE.Group();
+    scene.add(alignGroup);
+    const turnMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, depthTest: false, transparent: true });
+    const alignLineMat = new THREE.LineBasicMaterial({ color: 0xfde68a, depthTest: false, transparent: true });
+
     const MAX_P = 6000;
     const waterMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 6, 6), new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.8 }), MAX_P);
     waterMesh.count = 0;
@@ -156,7 +196,7 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
     scene.add(waterMesh);
 
     let gridHelper: THREE.GridHelper | null = null;
-    Object.assign(T, { scene, camera, renderer, controls, hemi, sunLight, texture, terrain, skirt, objectsGroup, linesGroup, brushMesh, waterMesh, handlesGroup, particles: [] as any[], objectGroups: {} as Record<string, THREE.Group>, extraDisposables: [] as any[] });
+    Object.assign(T, { scene, camera, renderer, controls, hemi, sunLight, texture, terrain, skirt, objectsGroup, linesGroup, brushMesh, waterMesh, handlesGroup, alignMesh, particles: [] as any[], objectGroups: {} as Record<string, THREE.Group>, extraDisposables: [] as any[] });
     T.setGridHelper = (size: number, show: boolean) => {
       if (gridHelper) { scene.remove(gridHelper); gridHelper.geometry.dispose(); (gridHelper.material as THREE.Material).dispose(); gridHelper = null; }
       if (!show) return;
@@ -237,7 +277,11 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
       strokeLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
     };
 
-    const lift = (x: number, y: number, up: number) => new THREE.Vector3(x, ((heightAt(propsRef.current.grid, x, y) || 0) + up) * propsRef.current.exaggeration, -y);
+    /** a point just above the ground; beyond the site's edge it keeps the edge's height */
+    const lift = (x: number, y: number, up: number) => {
+      const g = propsRef.current.grid, half = g.size / 2, cl = (v: number) => Math.max(-half, Math.min(half, v));
+      return new THREE.Vector3(x, ((heightAt(g, cl(x), cl(y)) || 0) + up) * propsRef.current.exaggeration, -y);
+    };
     /** a line that follows the ground between its corners */
     const groundLine = (pts: Pt[], closed: boolean) => {
       const p = propsRef.current, cs = p.grid.size / p.grid.n, out: THREE.Vector3[] = [];
@@ -279,6 +323,94 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
       // corners win over the midpoint dots when they overlap on a short side
       return hit ? (hit.object.userData as { handle: 'corner' | 'mid'; i: number }) : null;
     };
+    // ---- aligning a picture: white corners, an amber dot on a stem to turn it, drag inside to move it
+    const alignHandles = (q: Quad | null, withHandles: boolean) => {
+      for (const c of [...alignGroup.children]) { alignGroup.remove(c); if ((c as any).isLine) (c as THREE.Line).geometry.dispose(); }
+      if (!q) return;
+      const outline = new THREE.Line(new THREE.BufferGeometry().setFromPoints(groundLine(q, true)), alignLineMat);
+      outline.renderOrder = 39;
+      alignGroup.add(outline);
+      if (!withHandles) return;
+      q.forEach(([x, y], i) => {
+        const m = new THREE.Mesh(handleGeo, cornerMat);
+        m.position.copy(lift(x, y, 0.3)); m.renderOrder = 42; m.userData = { handle: 'corner', i, size: 1.1 };
+        const rim = new THREE.Mesh(handleGeo, cornerRing);
+        rim.position.copy(m.position); rim.renderOrder = 41; rim.userData = { size: 1.45 };
+        alignGroup.add(rim, m);
+      });
+      const [a, b] = turnHandle(q);
+      const stem = new THREE.Line(new THREE.BufferGeometry().setFromPoints([lift(a[0], a[1], 0.3), lift(b[0], b[1], 0.3)]), alignLineMat);
+      stem.renderOrder = 39;
+      const t = new THREE.Mesh(handleGeo, turnMat);
+      t.position.copy(lift(b[0], b[1], 0.3)); t.renderOrder = 42; t.userData = { handle: 'turn', i: -1, size: 1.1 };
+      alignGroup.add(stem, t);
+    };
+    /** the middle of the picture's top edge, and the turn handle a little beyond it */
+    const turnHandle = (q: Quad): [Pt, Pt] => {
+      const m: Pt = [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2], c = centre(q);
+      const d = Math.hypot(m[0] - c[0], m[1] - c[1]) || 1, out = Math.max(1, Math.hypot(q[2][0] - q[0][0], q[2][1] - q[0][1]) * 0.08);
+      return [m, [m[0] + ((m[0] - c[0]) / d) * out, m[1] + ((m[1] - c[1]) / d) * out]];
+    };
+    const setAlign = (a: AlignImage | null | undefined) => {
+      if (!a) { alignMesh.visible = false; alignHandles(null, false); return; }
+      if (T.alignSrc !== a.image) {
+        (alignMat.uniforms.map.value as THREE.Texture | null)?.dispose();
+        const tex = new THREE.Texture(a.image);
+        tex.flipY = false; tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = renderer.capabilities.getMaxAnisotropy(); tex.needsUpdate = true;
+        alignMat.uniforms.map.value = tex;
+        T.alignSrc = a.image;
+      }
+      alignMat.uniforms.opacity.value = a.opacity;
+      showAlign(a.corners, true);
+      alignMesh.visible = a.opacity > 0;
+    };
+    const showAlign = (q: Quad, withHandles: boolean) => {
+      (alignMat.uniforms.hinv.value as THREE.Matrix3).set(...(invert(squareToQuad(q)) as [number, number, number, number, number, number, number, number, number]));
+      alignHandles(q, withHandles);
+    };
+    T.setAlign = setAlign;
+    const alignHandleAt = (e: PointerEvent | MouseEvent) => {
+      const hs = alignGroup.children.filter((c) => c.userData.handle);
+      if (!hs.length) return null;
+      const r = mount.getBoundingClientRect();
+      mouse.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      raycaster.setFromCamera(mouse, camera);
+      const hit = raycaster.intersectObjects(hs, false)[0];
+      return hit ? (hit.object.userData as { handle: 'corner' | 'turn'; i: number }) : null;
+    };
+    let alignDrag: { kind: 'corner' | 'turn' | 'move'; i: number; start: Quad; from: Pt; live: Quad; moved: boolean; sx: number; sy: number; planeY: number } | null = null;
+    // a picture often reaches past the site: off the land, the pointer follows a level plane instead
+    const flat = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), onFlat = new THREE.Vector3();
+    const alignGround = (e: PointerEvent | MouseEvent, planeY: number): Pt | null => {
+      const gp = ground(e);
+      if (gp) return [gp.x, gp.y];
+      flat.constant = -planeY;
+      return raycaster.ray.intersectPlane(flat, onFlat) ? [onFlat.x, -onFlat.z] : null;
+    };
+    const dragAlign = (gp: Pt, shift: boolean) => {
+      const d = alignDrag!, a = propsRef.current.align;
+      if (!a) return;
+      const c = centre(d.start);
+      let q = d.live;
+      if (d.kind === 'move') q = moveQuad(d.start, gp[0] - d.from[0], gp[1] - d.from[1]);
+      else if (d.kind === 'turn') {
+        const a0 = Math.atan2(d.from[1] - c[1], d.from[0] - c[0]), a1 = Math.atan2(gp[1] - c[1], gp[0] - c[0]);
+        let deg = (-(a1 - a0) * 180) / Math.PI;
+        // Shift turns in 15 degree steps of the picture's own angle
+        if (shift) { const was = quadAngle(d.start); deg = Math.round((was + deg) / 15) * 15 - was; }
+        q = rotateQuad(d.start, deg, c);
+      } else if (a.mode === 'fit') {
+        const k = Math.hypot(gp[0] - c[0], gp[1] - c[1]) / (Math.hypot(d.start[d.i][0] - c[0], d.start[d.i][1] - c[1]) || 1);
+        if (k > 0.01) q = scaleQuad(d.start, k, c);
+      } else {
+        const next = d.live.map((p, k) => (k === d.i ? gp : p)) as Quad;
+        // a corner pulled across the picture would fold it over: it stops at the last good spot
+        if (isConvex(next)) q = next;
+      }
+      d.live = q;
+      showAlign(q, true);
+    };
+
     let lastCorner: { id: string; i: number; t: number } | null = null;
     let nodeDrag: { id: string; nodes: Pt[]; closed: boolean; i: number; moved: boolean; added: boolean; sx: number; sy: number } | null = null;
 
@@ -286,6 +418,20 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
       if (e.button !== 0) return;
       const p = propsRef.current;
       const gp = ground(e);
+      if (p.align) {
+        // while a picture is being lined up, the ground belongs to it: nothing else is picked
+        const h = alignHandleAt(e);
+        const start = p.align.corners;
+        // the level a drag off the land follows: the grabbed handle's own height
+        const handle: Pt | null = h ? (h.handle === 'corner' ? start[h.i] : turnHandle(start)[1]) : null;
+        const planeY = handle ? lift(handle[0], handle[1], 0).y : gp ? gp.point.y : 0;
+        const at = alignGround(e, planeY);
+        if (at && (h || onImage(groundToImage(start, at)))) {
+          e.stopPropagation();
+          alignDrag = { kind: h ? h.handle : 'move', i: h?.i ?? -1, start, live: start, from: at, moved: false, sx: e.clientX, sy: e.clientY, planeY };
+        }
+        return;
+      }
       if (p.tool === 'select' && p.edit) {
         const h = handleAt(e);
         if (h) {
@@ -342,6 +488,19 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
     let hoverQueued: PointerEvent | null = null;
     const onMove = (e: PointerEvent) => {
       const p = propsRef.current;
+      if (alignDrag) {
+        const at = alignGround(e, alignDrag.planeY);
+        if (at && (alignDrag.moved || Math.hypot(e.clientX - alignDrag.sx, e.clientY - alignDrag.sy) > 3)) { alignDrag.moved = true; dragAlign(at, e.shiftKey); }
+        return;
+      }
+      if (p.align) {
+        const gp = ground(e);
+        const h = alignHandleAt(e);
+        mount.style.cursor = h ? (h.handle === 'turn' ? 'alias' : 'move') : gp && onImage(groundToImage(p.align.corners, [gp.x, gp.y])) ? 'move' : 'grab';
+        if (gp && !hoverQueued) requestAnimationFrame(() => { hoverQueued = null; propsRef.current.onHover({ x: gp.x, y: gp.y, shift: e.shiftKey, alt: e.altKey }); });
+        if (gp) hoverQueued = e;
+        return;
+      }
       if (nodeDrag) {
         const gp = ground(e);
         if (gp && (nodeDrag.moved || Math.hypot(e.clientX - nodeDrag.sx, e.clientY - nodeDrag.sy) > 3)) {
@@ -387,6 +546,11 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
 
     const onUp = () => {
       const p = propsRef.current;
+      if (alignDrag) {
+        const d = alignDrag; alignDrag = null;
+        if (d.moved) p.onAlign?.(d.live);
+        else setAlign(p.align);
+      }
       if (nodeDrag) {
         const d = nodeDrag; nodeDrag = null;
         if (d.moved) lastCorner = null;
@@ -474,6 +638,7 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
       }
       // handles keep the same size on screen however far the camera is
       for (const c of handlesGroup.children) c.scale.setScalar(camera.position.distanceTo(c.position) * 0.0075 * (c.userData.size || 1));
+      for (const c of alignGroup.children) if (c.userData.size) c.scale.setScalar(camera.position.distanceTo(c.position) * 0.0075 * c.userData.size);
       renderer.render(scene, camera);
       if (T.onFrame) T.onFrame(controls.getAzimuthalAngle());
     };
@@ -486,7 +651,7 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
       particles: () => waterMesh.count,
       project: (x: number, y: number) => {
         const p = propsRef.current;
-        const v = new THREE.Vector3(x, (heightAt(p.grid, x, y) || 0) * p.exaggeration, -y).project(camera);
+        const v = lift(x, y, 0).project(camera);
         const r = mount.getBoundingClientRect();
         return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
       },
@@ -501,7 +666,8 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
       renderer.domElement.removeEventListener('dblclick', onDbl);
       window.removeEventListener('pointerup', onUp);
       controls.dispose();
-      handleGeo.dispose(); cornerMat.dispose(); cornerRing.dispose(); midMat.dispose();
+      handleGeo.dispose(); cornerMat.dispose(); cornerRing.dispose(); midMat.dispose(); turnMat.dispose(); alignLineMat.dispose();
+      (alignMat.uniforms.map.value as THREE.Texture | null)?.dispose(); alignMat.dispose();
       terrain.geometry.dispose();
       texture.dispose();
       renderer.dispose();
@@ -509,7 +675,14 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
     };
   }, []);
 
-  const { grid, exaggeration, mapVersion, objects, modelCtx, selectedId, layers, tool, sun, water, showGrid, overlayLines, edit } = props;
+  const { grid, exaggeration, mapVersion, objects, modelCtx, selectedId, layers, tool, sun, water, showGrid, overlayLines, edit, align } = props;
+
+  // ---- the picture being aligned ----
+  const alignKey = align ? `${align.id}|${align.corners.flat().join(',')}|${align.opacity}|${align.mode}` : '';
+  useEffect(() => {
+    three.current.setAlign(align);
+    if (!align) mountRef.current!.style.cursor = tool === 'select' ? 'grab' : 'crosshair';
+  }, [alignKey, align?.image, grid, exaggeration]);
 
   // ---- corner handles of the selected shape ----
   const editKey = edit ? `${edit.id}|${edit.closed}|${edit.nodes.map((n) => n.join(',')).join(';')}` : '';
@@ -526,6 +699,7 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
     if (!T.geomKey || T.geomKey !== `${grid.n}|${grid.size}`) {
       terrain.geometry.dispose();
       terrain.geometry = new THREE.PlaneGeometry(grid.size, grid.size, grid.n, grid.n);
+      T.alignMesh.geometry = terrain.geometry;
       T.geomKey = `${grid.n}|${grid.size}`;
       frameCamera(T, grid.size, 'reset');
       const sc = T.sunLight.shadow.camera as THREE.OrthographicCamera;
