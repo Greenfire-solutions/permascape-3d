@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { BookOpen, CalendarDays, Droplets, ClipboardCheck, Search, TreePine, TreeDeciduous, Trees, CheckCircle2, AlertTriangle, Lightbulb, ArrowRight, Leaf, Sun, Droplet } from 'lucide-react';
+import { BookOpen, Package, CalendarDays, Droplets, ClipboardCheck, Search, TreePine, TreeDeciduous, Trees, CheckCircle2, AlertTriangle, Lightbulb, ArrowRight, Leaf, Sun, Droplet } from 'lucide-react';
 import { Sheet, Chip, Ring, Btn, Stat, Segmented } from './ui';
-import { SPECIES, LAYER_NAMES, zoneFit, seasonalMonth, Species, Layer } from '../lib/plants';
-import { CATEGORY_NAMES } from '../lib/library';
+import { SPECIES_BY_ID, LAYER_NAMES, zoneFit, seasonalMonth, Species, Layer } from '../lib/plants';
+import { CATEGORY_NAMES, PLANT_PACKS, CORE_PACK, suggestedPacks } from '../lib/library';
+import { useActiveSpecies } from './useLibrary';
 import { advise, rangesText, SiteClimate, Advice } from '../lib/advisor';
 import { monthTasks } from '../lib/summary';
 import { waterBudget, reviewDesign, FixId, ReviewInput, effectiveZone, WaterUseIn } from '../lib/permaculture';
@@ -15,7 +16,11 @@ const FUNCTIONS = ['fruit', 'nut', 'nitrogen fixer', 'pollinator', 'dynamic accu
 
 // ---------------------------------------------------------------- plant library
 
-export function PlantLibrary({ sc, site, onClose, onUse }: { sc: SiteClimate | null; site: Site; onClose: () => void; onUse: (id: string, how: 'plant' | 'guild' | 'hedge') => void }) {
+export function PlantLibrary({ sc, site, packs, onPacks, onClose, onUse }: {
+  sc: SiteClimate | null; site: Site; packs: readonly string[]; onPacks: (ids: string[]) => void; onClose: () => void; onUse: (id: string, how: 'plant' | 'guild' | 'hedge') => void;
+}) {
+  const SPECIES = useActiveSpecies();
+  const [showPacks, setShowPacks] = useState(false);
   const [q, setQ] = useState('');
   const [layer, setLayer] = useState<Layer | 'all'>('all');
   const [fn, setFn] = useState<string | null>(null);
@@ -26,14 +31,14 @@ export function PlantLibrary({ sc, site, onClose, onUse }: { sc: SiteClimate | n
     const m: Record<string, Advice> = {};
     if (sc) for (const sp of SPECIES) { try { m[sp.id] = advise(sp, sc, null, sp.pz[0] ?? 2, site.soil); } catch { /* keep going */ } }
     return m;
-  }, [sc, site.soil]);
+  }, [sc, site.soil, SPECIES]);
   const status = (sp: Species) => advice[sp.id]?.status ?? (zoneFit(sp, zone).ok ? 'good' : 'no');
   const list = SPECIES.filter((sp) => (layer === 'all' || sp.layer === layer)
     && (!fn || sp.functions.some((f) => f.toLowerCase().includes(fn === 'ground cover' ? 'ground' : fn)) || (fn === 'ground cover' && sp.layer === 'groundcover'))
     && (!q || (sp.name + ' ' + sp.latin + ' ' + sp.functions.join(' ') + ' ' + CATEGORY_NAMES[sp.category]).toLowerCase().includes(q.toLowerCase()))
     && (!onlyHere || status(sp) !== 'no'))
     .sort((a, b) => ({ good: 0, possible: 1, no: 2 }[status(a)] - { good: 0, possible: 1, no: 2 }[status(b)]) || a.name.localeCompare(b.name));
-  const sel = pick ? SPECIES.find((s) => s.id === pick) : null;
+  const sel = pick ? SPECIES_BY_ID[pick] ?? null : null;
   const selAdv = sel ? advice[sel.id] : null;
   return (
     <Sheet title="Plant library" subtitle={`${SPECIES.length} plants, judged against ${sc ? `your climate (zone ${sc.zoneLabel}, ${sc.koppen?.name ?? ''})` : 'the hardiness zone'}`} icon={BookOpen} onClose={onClose}>
@@ -50,7 +55,9 @@ export function PlantLibrary({ sc, site, onClose, onUse }: { sc: SiteClimate | n
                 {Object.entries(LAYER_NAMES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
               {sc && <Chip active={onlyHere} onClick={() => setOnlyHere(!onlyHere)}>Grows here</Chip>}
+              <Chip active={showPacks} onClick={() => setShowPacks(!showPacks)}><span data-packs-button className="inline-flex items-center gap-1"><Package size={12} /> Plant packs ({packs.length})</span></Chip>
             </div>
+            {showPacks && <PackList site={site} packs={packs} onPacks={onPacks} />}
             <div className="flex flex-wrap gap-1.5">
               {FUNCTIONS.map((f) => <Chip key={f} active={fn === f} onClick={() => setFn(fn === f ? null : f)}>{f}</Chip>)}
             </div>
@@ -83,6 +90,7 @@ export function PlantLibrary({ sc, site, onClose, onUse }: { sc: SiteClimate | n
             <div>
               <div className="font-display text-2xl text-zinc-50 leading-tight">{sel.name}</div>
               <div className="text-sm italic text-zinc-400">{sel.latin}</div>
+              {sel.pack && <div className="text-[11px] text-zinc-500 mt-0.5">From the {PLANT_PACKS.find((p) => p.id === sel.pack)?.name} pack</div>}
               <div className={`mt-2 inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${STATUS[status(sel)].cls}`}>{STATUS[status(sel)].label}</div>
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -116,6 +124,29 @@ export function PlantLibrary({ sc, site, onClose, onUse }: { sc: SiteClimate | n
   );
 }
 
+/** Switch plant packs on and off for this project; the core library is always on. */
+function PackList({ site, packs, onPacks }: { site: Site; packs: readonly string[]; onPacks: (ids: string[]) => void }) {
+  const here = suggestedPacks(site.lat, site.lon);
+  return (
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-2" data-pack-list>
+      {PLANT_PACKS.map((p) => {
+        const on = packs.includes(p.id), core = p.id === CORE_PACK;
+        return (
+          <label key={p.id} data-pack={p.id} className={`rounded-xl border p-3 flex gap-2.5 items-start ${core ? 'cursor-default' : 'cursor-pointer'} ${on ? 'border-emerald-400/50 bg-emerald-400/[0.06]' : 'border-white/[0.07] bg-zinc-950/40 hover:border-white/20'}`}>
+            <input type="checkbox" checked={on} disabled={core} className="mt-0.5 accent-emerald-500"
+              onChange={() => onPacks(on ? packs.filter((x) => x !== p.id) : [...packs, p.id])} />
+            <span className="min-w-0">
+              <span className="block text-[13px] font-semibold text-zinc-50">{p.name} <span className="text-zinc-500 font-normal">{p.species.length}</span></span>
+              <span className="block text-[11px] text-zinc-400 leading-snug">{p.description}</span>
+              {!core && here.includes(p.id) && <span className="inline-block mt-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border text-emerald-300 bg-emerald-400/10 border-emerald-400/30">Suggested for this area</span>}
+            </span>
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- year calendar
 
 export function YearCalendar({ objects, sc, lat, start, onClose, onSelect }: { objects: SiteObject[]; sc: SiteClimate | null; lat: number | null; start: Date; onClose: () => void; onSelect: (id: string) => void }) {
@@ -126,7 +157,7 @@ export function YearCalendar({ objects, sc, lat, start, onClose, onSelect }: { o
   const harvest = useMemo(() => {
     const by: Record<string, { sp: Species; n: number; months: number[] }> = {};
     for (const o of objects) {
-      const sp = SPECIES.find((s) => s.id === (o.type === 'plant' ? o.species : o.type === 'garden' ? o.crop : ''));
+      const sp = SPECIES_BY_ID[(o.type === 'plant' ? o.species : o.type === 'garden' ? o.crop : '') || ''];
       if (!sp || !sp.harvest.length) continue;
       by[sp.id] = by[sp.id] || { sp, n: 0, months: MONTHS.map((_, m) => m + 1).filter((m) => sp.harvest.includes(seasonalMonth(m, lat))) };
       by[sp.id].n++;

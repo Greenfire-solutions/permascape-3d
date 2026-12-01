@@ -1,10 +1,11 @@
 // Plant library helpers. The data itself lives in library.ts.
-import { LIBRARY, LIBRARY_BY_ID, hasWarmLimit } from './library.ts';
+import { LIBRARY_BY_ID, hasWarmLimit } from './library.ts';
 import type { Species, Layer, Form, Category } from './library.ts';
 
 export type { Species, Layer, Form, Category };
-export const SPECIES: Species[] = LIBRARY;
+export { activeSpecies } from './library.ts';
 
+/** Every known plant by id, whether or not its pack is switched on. */
 export const SPECIES_BY_ID: Record<string, Species> = LIBRARY_BY_ID;
 
 export const LAYER_NAMES: Record<Layer, string> = {

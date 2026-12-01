@@ -1,5 +1,6 @@
 import type { Project } from './types';
 import { DEFAULT_SETTINGS } from './types';
+import { CORE_PACK, suggestedPacks } from './library';
 import { fetchTerrain, fetchClimate, fetchSoil, slugId, f32ToB64 } from './api';
 
 export type StepState = 'wait' | 'run' | 'ok' | 'warn' | 'fail';
@@ -47,8 +48,10 @@ export async function buildSiteProject(
     heights: t.heights,
     objects: [],
     features: [],
-    // feet and acres in the US (and Liberia, Myanmar); metres and hectares everywhere else
-    settings: { ...DEFAULT_SETTINGS, units: usesImperial(opts.address, climate) ? 'imperial' : 'metric', contourInterval: t.relief > 60 ? 5 : t.relief > 15 ? 2 : t.relief > 4 ? 1 : 0.5 },
+    // feet and acres in the US (and Liberia, Myanmar); metres and hectares everywhere else.
+    // A new project starts with the plant packs of its region switched on.
+    settings: { ...DEFAULT_SETTINGS, units: usesImperial(opts.address, climate) ? 'imperial' : 'metric', contourInterval: t.relief > 60 ? 5 : t.relief > 15 ? 2 : t.relief > 4 ? 1 : 0.5,
+      plantPacks: [CORE_PACK, ...suggestedPacks(opts.lat, opts.lon)] },
   };
 }
 

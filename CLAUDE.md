@@ -12,7 +12,7 @@ You are operating on a fork of the original and current user is not original cre
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `src/App.tsx`                          | the whole app shell: top bar, workspaces, tool handling, saving                                                                                                                                                                                                                      |
 | `src/components/`                      | screens: `StartDialog` (address to site), `Viewport3D` (the 3D land), `Toolbar`, `Panels` (inspector tabs), `Workspaces` (Plants, Calendar, Water, Review), `Business` (Brief, Budget), `Permie` (the AI designer), `Report` (the client report), `ZoneGuide`                        |
-| `src/lib/`                             | the brains, pure TypeScript with no React: `terrain.ts`, `advisor.ts` (which plant grows where), `library.ts` (the 206 plants), `permaculture.ts` (guilds, keyline, sectors, the review score), `checks.ts` (siting rules), `estimate.ts` (budget), `exportGeo.ts`, `planDrawing.ts` |
+| `src/lib/`                             | the brains, pure TypeScript with no React: `terrain.ts`, `advisor.ts` (which plant grows where), `library.ts` (the 209 core plants and the plant-pack switches; `species.ts` explains every field; optional packs in `packs/`), `permaculture.ts` (guilds, keyline, sectors, the review score), `checks.ts` (siting rules), `estimate.ts` (budget), `exportGeo.ts`, `planDrawing.ts` |
 | `server/server.mjs`                    | serves the built app in `dist/` and the `/api/*` routes                                                                                                                                                                                                                              |
 | `server/sources.mjs`, `server/geo.mjs` | the public data: geocoding, USGS lidar, satellite tiles, climate, soil, flood and stream maps (all free, no keys, cached in the data folder)                                                                                                                                         |
 | `server/ai.mjs`                        | Permie: runs Claude Code on this Mac (`claude -p`) and returns proposed changes                                                                                                                                                                                                      |
@@ -54,7 +54,8 @@ stale build cannot slip through.
 ## Ideas to ask Claude Code for
 
 1. "Add these five plants from my nursery to the plant library, with their zones and spacing"
-   (`src/lib/library.ts`; the advisor judges them automatically).
+   (a new pack in `src/lib/packs/`, listed in `packs/index.ts`, or `src/lib/library.ts` for the
+   core; the advisor judges them automatically and `test/packs.test.mjs` checks every entry).
 2. "Put my business logo and colours on the client report" (`src/components/Report.tsx`).
 3. "Change the budget's unit prices to my local costs in euros" (`src/lib/estimate.ts`).
 4. "Add a review rule: warn when a pond is closer than 10 m to the house"

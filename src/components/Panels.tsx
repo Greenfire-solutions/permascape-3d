@@ -4,7 +4,8 @@ import {
   MapPin, CloudSun, Layers, Activity, ListChecks, BarChart3, Route, Hexagon, Ruler, Sun, AlertTriangle, CheckCircle2, BookOpen, Plus, Sprout, Pencil,
 } from 'lucide-react';
 import type { Feature, SiteObject, Settings, Site, LayerId, JournalEvent, Overlay, SoilUnit } from '../lib/types';
-import { SPECIES, SPECIES_BY_ID, LAYER_NAMES, zoneFit, Layer } from '../lib/plants';
+import { SPECIES_BY_ID, LAYER_NAMES, zoneFit, Layer } from '../lib/plants';
+import { useActiveSpecies } from './useLibrary';
 import type { Species } from '../lib/library';
 import { SLOPE_CLASSES, COMPASS, polygonArea, polylineLength } from '../lib/terrain';
 import { ZONE_COLORS, ZONE_NAMES } from '../lib/mapTexture';
@@ -69,8 +70,9 @@ export const typeName = (t: string) => TYPE_NAMES[t] || t;
 const EVENT_TYPES: JournalEvent['type'][] = ['watered', 'pruned', 'fed', 'mulched', 'harvested', 'issue', 'treated', 'note', 'planted', 'built'];
 /** A plant as a search option: found by its common or Latin name, shown with its leaf colour. */
 const speciesOption = (s: Species, hint?: string): SearchOption => ({ value: s.id, label: s.name, hint, keywords: s.latin, color: s.leaf });
-const ALL_SPECIES_OPTIONS = SPECIES.map((s) => speciesOption(s));
-const BED_CROP_OPTIONS = SPECIES.filter((x) => x.life === 'annual' || x.layer === 'herb' || x.layer === 'groundcover' || x.layer === 'root').map((s) => speciesOption(s));
+const isBedCrop = (x: Species) => x.life === 'annual' || x.layer === 'herb' || x.layer === 'groundcover' || x.layer === 'root';
+/** The switched-on plants, plus the one already chosen even when its pack is now off. */
+const withCurrent = (list: Species[], id?: string) => (id && SPECIES_BY_ID[id] && !list.includes(SPECIES_BY_ID[id]) ? [...list, SPECIES_BY_ID[id]] : list);
 
 // ------------------------------------------------------------------ tool options
 export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fit, present = [], onImportBoundary }: {
@@ -78,6 +80,7 @@ export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fi
   fit?: FitFn; present?: string[]; onImportBoundary?: () => void;
 }) {
   const L = (m: number) => fmtLen(m, units);
+  const SPECIES = useActiveSpecies();
   const maxBrush = Math.max(20, Math.round(grid.size / 4));
   if (['raise', 'lower', 'smooth', 'flatten'].includes(tool)) return (
     <SidebarPanel title="Terrain brush" icon={MountainSnow}>
@@ -261,6 +264,7 @@ export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fi
 }
 
 function PlantPicker({ o, set, site }: { o: ToolOpts; set: (p: Partial<ToolOpts>) => void; site: Site }) {
+  const SPECIES = useActiveSpecies();
   const [q, setQ] = useState('');
   const [layer, setLayer] = useState<Layer | 'all'>('all');
   const zone = effectiveZone(site);
@@ -360,6 +364,9 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
   const calendar = useMemo(() => (sc && cropId && SPECIES_BY_ID[cropId] ? advise(SPECIES_BY_ID[cropId], sc, null, o.type === 'garden' ? 1 : 2, site.soil) : null), [sc, cropId, site.soil]);
   const sp = o.type === 'plant' ? SPECIES_BY_ID[o.species || ''] : null;
   const zone = effectiveZone(site);
+  const active = useActiveSpecies();
+  const speciesOptions = useMemo(() => withCurrent(active, o.species).map((s) => speciesOption(s)), [active, o.species]);
+  const cropOptions = useMemo(() => withCurrent(active.filter(isBedCrop), o.crop).map((s) => speciesOption(s)), [active, o.crop]);
   const L = (m: number) => fmtLen(m, units);
   const [evType, setEvType] = useState<JournalEvent['type']>('watered');
   const [evText, setEvText] = useState('');
@@ -374,8 +381,8 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
       {sp && (
         <>
           <Field label="Species">
-            <SearchSelect value={o.species || ''} placeholder="Search plants or Latin names" data-pick="species" options={ALL_SPECIES_OPTIONS}
-              onChange={(v) => { const old = SPECIES.find((s) => s.id === o.species); const nu = SPECIES.find((s) => s.id === v); onChange({ species: v, ...(old && nu && new RegExp(`^${old.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\d+)?$`).test(o.name) ? { name: o.name.replace(old.name, nu.name) } : {}) }); }} />
+            <SearchSelect value={o.species || ''} placeholder="Search plants or Latin names" data-pick="species" options={speciesOptions}
+              onChange={(v) => { const old = SPECIES_BY_ID[o.species || '']; const nu = SPECIES_BY_ID[v]; onChange({ species: v, ...(old && nu && new RegExp(`^${old.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\d+)?$`).test(o.name) ? { name: o.name.replace(old.name, nu.name) } : {}) }); }} />
           </Field>
           <div className={`text-xs flex items-center gap-1 ${zoneFit(sp, zone).ok ? 'text-emerald-400' : 'text-amber-400'}`}>
             {zoneFit(sp, zone).ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}{zoneFit(sp, zone).text || 'Set a real address to check the hardiness zone'}
@@ -390,7 +397,7 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
       )}
       {o.type === 'garden' && (
         <Field label="Growing in this bed">
-          <SearchSelect value={o.crop || ''} placeholder="Search crops" data-pick="crop" pinned={[{ value: '', label: 'Nothing chosen' }]} options={BED_CROP_OPTIONS}
+          <SearchSelect value={o.crop || ''} placeholder="Search crops" data-pick="crop" pinned={[{ value: '', label: 'Nothing chosen' }]} options={cropOptions}
             onChange={(v) => onChange({ crop: v || undefined, name: v ? `${SPECIES_BY_ID[v].name} bed` : o.name })} />
         </Field>
       )}

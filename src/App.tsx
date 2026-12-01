@@ -19,7 +19,9 @@ import { setCurrency, money } from './lib/money';
 import { usesImperial } from './lib/siteLoader';
 import type { Brief } from './lib/types';
 import { designSummary } from './lib/summary';
-import { SPECIES, LAYER_NAMES, zoneFit } from './lib/plants';
+import { LAYER_NAMES, zoneFit } from './lib/plants';
+import { setEnabledPacks, enabledPacks, activeSpecies } from './lib/library';
+import { useActiveSpecies } from './components/useLibrary';
 import { advise } from './lib/advisor';
 import type { AiAction, AiTurn } from './lib/types';
 import { Ring, Segmented } from './components/ui';
@@ -377,13 +379,17 @@ export default function App() {
   useEffect(() => { if (retryTick) loadSurroundings(); }, [retryTick]);
   useEffect(() => { if (project?.site.lat != null && !project.site.surroundings) loadSurroundings(); }, [project?.id]);
 
+  // the project's plant packs decide which plants are offered everywhere
+  useEffect(() => { setEnabledPacks(settings.plantPacks); }, [settings.plantPacks]);
+  const SPECIES = useActiveSpecies();
+
   /** How well each plant suits this site, from the plant advisor (climate, humidity, soil). */
   const fitMap = useMemo(() => {
     const m: Record<string, 'good' | 'possible' | 'no'> = {};
     const sc0 = site?.lat != null && site.climate ? buildSiteClimate(site.climate, site.lat, site.overrides) : null;
     for (const sp of SPECIES) { try { m[sp.id] = sc0 ? advise(sp, sc0, null, sp.pz[0] ?? 2, site?.soil).status : zoneFit(sp, effectiveZone(site)).ok ? 'good' : 'no'; } catch { m[sp.id] = 'possible'; } }
     return m;
-  }, [site?.climate, site?.lat, site?.overrides, site?.soil]);
+  }, [site?.climate, site?.lat, site?.overrides, site?.soil, SPECIES]);
   const fit: FitFn = useCallback((id: string) => fitMap[id] ?? 'possible', [fitMap]);
   const presentIds = useMemo(() => (design?.objects || []).filter((o) => o.type === 'plant').map((o) => o.species || ''), [design?.objects]);
 
@@ -1312,6 +1318,7 @@ export default function App() {
   // ---------------------------------------------------------------- Permie, the AI designer
   const buildAiContext = () => {
     if (!site || !grid || !stats) return {};
+    const SPECIES = activeSpecies();
     const statusOf: Record<string, string> = {};
     if (siteClimate) for (const sp of SPECIES) { try { statusOf[sp.id] = advise(sp, siteClimate, null, sp.pz[0] ?? 2, site.soil).status; } catch { /* skip */ } }
     // no climate data (the service was busy): say so, never call every plant "good"
@@ -1605,7 +1612,7 @@ export default function App() {
             </div>
           )}
 
-          {workspace === 'plants' && site && <PlantLibrary sc={siteClimate} site={site} onClose={() => setWorkspace(null)} onUse={usePlantFromLibrary} />}
+          {workspace === 'plants' && site && <PlantLibrary sc={siteClimate} site={site} packs={enabledPacks()} onPacks={(ids) => setSettings({ plantPacks: ids })} onClose={() => setWorkspace(null)} onUse={usePlantFromLibrary} />}
           {workspace === 'brief' && project && <BriefSheet brief={project.brief || {}} goals={project.goals || []} aiAvailable={aiAvailable}
             onChange={(b: Brief) => { setProject((p) => (p ? { ...p, brief: b } : p)); setDirty(true); }} onGoals={(g) => { setProject((p) => (p ? { ...p, goals: g } : p)); setDirty(true); }}
             onClose={() => setWorkspace(null)} onDesign={() => openPermie({ mode: 'design' })} />}
