@@ -28,7 +28,7 @@ import { EDITABLE_KINDS, editNodes, storedPoints, snapPoint, lockAngle, simplify
 import StartDialog from './components/StartDialog';
 import Report from './components/Report';
 import ZoneGuide, { WildPlants } from './components/ZoneGuide';
-import { Modal, Btn, inputCls } from './components/ui';
+import { Modal, Btn, inputCls, SearchSelect } from './components/ui';
 import {
   ToolPanel, ObjectPanel, FeaturePanel, SitePanel, AnalysisPanel, LayersPanel, TasksPanel, SummaryPanel, SunBadge, ExistingConditions,
   ToolOpts, DEFAULT_TOOL_OPTS, typeName,
@@ -1579,10 +1579,9 @@ function ClimateEdit({ site, onClose, onSave }: { site: Project['site']; onClose
         <p className="text-zinc-400">The guide works from climate data in cells about 10 km across{c?.zoneOfficial ? ' and the official USDA zone for your ZIP code' : ''}. If you know better for your exact spot (a frost pocket, a warm wall, your own records or a local extension office), set it here and every planting date follows.</p>
         <div>
           <label className="block text-xs text-zinc-500 mb-1 uppercase tracking-wider">Hardiness zone</label>
-          <select value={zone} onChange={(e) => setZone(e.target.value)} className={inputCls}>
-            <option value="">Use {c?.zoneOfficial ? `the USDA map (${c.zoneOfficial.label})` : `the estimate (${c?.zone?.label ?? '?'})`}</option>
-            {zones.map((z) => <option key={z} value={z}>{z}</option>)}
-          </select>
+          <SearchSelect value={zone} onChange={setZone} placeholder="Search zones, e.g. 7b" data-pick="hardiness-zone"
+            pinned={[{ value: '', label: `Use ${c?.zoneOfficial ? `the USDA map (${c.zoneOfficial.label})` : `the estimate (${c?.zone?.label ?? '?'})`}` }]}
+            options={zones.map((z) => ({ value: z, label: z }))} />
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>

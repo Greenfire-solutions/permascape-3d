@@ -120,6 +120,20 @@ try {
   let st = await state();
   check('three trees planted', st.objects.filter((o) => o.type === 'plant').length === 3, `${st.objects.length} objects`);
   check('the last one is selected with its record open', !!(await until(`document.body.innerText.includes('Selected: Plant')`, 3000)));
+  {
+    // the species picker is a search box: A to Z, and it finds a plant by its Latin name
+    await clickSel('[data-pick=species] button');
+    const names = await until(`(() => { const o = [...document.querySelectorAll('[data-pick=species] [role=option]')].map(b => b.textContent.trim()); return o.length > 100 && o; })()`, 3000);
+    check('the species list opens with every plant, A to Z', !!names && names.every((n, i) => i === 0 || names[i - 1].localeCompare(n, undefined, { numeric: true, sensitivity: 'base' }) <= 0), names ? `${names.length} plants` : 'did not open');
+    await typeInto('[data-pick=species] input', 'symphytum');
+    const found = await until(`(() => { const o = [...document.querySelectorAll('[data-pick=species] [role=option]')]; return o.length === 1 && o[0].textContent.trim(); })()`, 3000);
+    check('searching a Latin name narrows it to that plant', found === 'Comfrey', String(found));
+    await clickSel('[data-pick=species] [role=option]');
+    await until(`window.__ps.objects.some((o) => o.id === window.__ps.sel?.id && o.species === 'comfrey')`, 3000);
+    st = await state();
+    const last = st.objects.find((o) => o.id === st.sel?.id);
+    check('picking it changes the plant', last?.species === 'comfrey', last?.species);
+  }
   await pickTool('building');
   { const p = await screen(20, -20); await clickAt(p.x, p.y); }
   await pickTool('pond');

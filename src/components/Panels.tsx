@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import type { Feature, SiteObject, Settings, Site, LayerId, JournalEvent, Overlay, SoilUnit } from '../lib/types';
 import { SPECIES, SPECIES_BY_ID, LAYER_NAMES, zoneFit, Layer } from '../lib/plants';
+import type { Species } from '../lib/library';
 import { SLOPE_CLASSES, COMPASS, polygonArea, polylineLength } from '../lib/terrain';
 import { ZONE_COLORS, ZONE_NAMES } from '../lib/mapTexture';
 import { fmtLen, fmtArea, fmtWater, fmtRain, fmtTemp, fmtVol, Units, localizeText, contourChoices, lenIn, lenOut } from '../lib/units';
@@ -13,7 +14,7 @@ import { ModelContext, plantSize } from '../lib/models';
 import { uid } from '../lib/api';
 import { advise, rangesText, SiteClimate, doyLabel } from '../lib/advisor';
 import type { Tool, WaterSettings } from './Viewport3D';
-import { SidebarPanel, Slider, Field, inputCls, Toggle, Btn, Stat, ConfirmBtn, Segmented } from './ui';
+import { SidebarPanel, Slider, Field, inputCls, Toggle, Btn, Stat, ConfirmBtn, Segmented, SearchSelect, SearchOption } from './ui';
 import { guildSpecies, hedgeSpecies, SECTOR_STYLE, ANIMALS, bearing, effectiveZone, FitFn } from '../lib/permaculture';
 import { soilColor } from '../lib/mapTexture';
 import { floodOnSite } from '../lib/checks';
@@ -66,6 +67,10 @@ const TYPE_NAMES: Record<string, string> = {
 export const typeName = (t: string) => TYPE_NAMES[t] || t;
 
 const EVENT_TYPES: JournalEvent['type'][] = ['watered', 'pruned', 'fed', 'mulched', 'harvested', 'issue', 'treated', 'note', 'planted', 'built'];
+/** A plant as a search option: found by its common or Latin name, shown with its leaf colour. */
+const speciesOption = (s: Species, hint?: string): SearchOption => ({ value: s.id, label: s.name, hint, keywords: s.latin, color: s.leaf });
+const ALL_SPECIES_OPTIONS = SPECIES.map((s) => speciesOption(s));
+const BED_CROP_OPTIONS = SPECIES.filter((x) => x.life === 'annual' || x.layer === 'herb' || x.layer === 'groundcover' || x.layer === 'root').map((s) => speciesOption(s));
 
 // ------------------------------------------------------------------ tool options
 export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fit, present = [], onImportBoundary }: {
@@ -141,15 +146,14 @@ export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fi
   if (tool === 'plant') return <PlantPicker o={o} set={set} site={site} />;
   const zone = effectiveZone(site);
   if (tool === 'guild') {
-    const centres = SPECIES.filter((sp) => ['fruit-tree', 'nut-tree'].includes(sp.category) && sp.life === 'perennial').sort((a, b) => a.name.localeCompare(b.name));
+    const centres = SPECIES.filter((sp) => ['fruit-tree', 'nut-tree'].includes(sp.category) && sp.life === 'perennial');
     const c = SPECIES_BY_ID[o.guildTree];
     const members = c ? guildSpecies(c, zone, fit, site) : [];
     return (
       <SidebarPanel title="Tree guild" icon={TreeDeciduous}>
         <Field label="Centre tree">
-          <select value={o.guildTree} onChange={(e) => set({ guildTree: e.target.value })} className={inputCls}>
-            {centres.map((sp) => <option key={sp.id} value={sp.id}>{sp.name}{zoneFit(sp, zone).ok ? '' : ' (outside your zone)'}</option>)}
-          </select>
+          <SearchSelect value={o.guildTree} onChange={(v) => set({ guildTree: v })} placeholder="Search trees" data-pick="guild-tree"
+            options={centres.map((sp) => speciesOption(sp, zoneFit(sp, zone).ok ? undefined : '(outside your zone)'))} />
         </Field>
         <div className="space-y-1.5">
           {members.map((m) => (
@@ -167,21 +171,17 @@ export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fi
   }
   if (tool === 'hedge') {
     const auto = hedgeSpecies(zone, fit, present, site);
-    const tallOpts = SPECIES.filter((sp) => sp.life === 'perennial' && sp.heightM >= 4).sort((a, b) => a.name.localeCompare(b.name));
-    const lowOpts = SPECIES.filter((sp) => sp.life === 'perennial' && sp.layer === 'shrub').sort((a, b) => a.name.localeCompare(b.name));
+    const tallOpts = SPECIES.filter((sp) => sp.life === 'perennial' && sp.heightM >= 4).map((sp) => speciesOption(sp));
+    const lowOpts = SPECIES.filter((sp) => sp.life === 'perennial' && sp.layer === 'shrub').map((sp) => speciesOption(sp));
     return (
       <SidebarPanel title="Hedgerow and windbreak" icon={Trees}>
         <Field label="Tall row">
-          <select value={o.hedgeTall} onChange={(e) => set({ hedgeTall: e.target.value })} className={inputCls}>
-            <option value="">Best for my site ({auto.tall?.name ?? 'none'})</option>
-            {tallOpts.map((sp) => <option key={sp.id} value={sp.id}>{sp.name}</option>)}
-          </select>
+          <SearchSelect value={o.hedgeTall} onChange={(v) => set({ hedgeTall: v })} placeholder="Search tall plants" data-pick="hedge-tall"
+            pinned={[{ value: '', label: `Best for my site (${auto.tall?.name ?? 'none'})` }]} options={tallOpts} />
         </Field>
         <Field label="Shrub row">
-          <select value={o.hedgeLow} onChange={(e) => set({ hedgeLow: e.target.value })} className={inputCls}>
-            <option value="">Best for my site ({auto.low?.name ?? 'none'})</option>
-            {lowOpts.map((sp) => <option key={sp.id} value={sp.id}>{sp.name}</option>)}
-          </select>
+          <SearchSelect value={o.hedgeLow} onChange={(v) => set({ hedgeLow: v })} placeholder="Search shrubs" data-pick="hedge-low"
+            pinned={[{ value: '', label: `Best for my site (${auto.low?.name ?? 'none'})` }]} options={lowOpts} />
         </Field>
         <LineMode tool={tool} o={o} set={set} />
         <p className="text-xs text-zinc-500">Draw the line across the wind. A windbreak shelters about ten times its height downwind; put it on the side your wind sector comes from. The best-for-my-site picks suit your climate and soil, never spread, and never host a disease of what you have planted.</p>
@@ -264,7 +264,7 @@ function PlantPicker({ o, set, site }: { o: ToolOpts; set: (p: Partial<ToolOpts>
   const [q, setQ] = useState('');
   const [layer, setLayer] = useState<Layer | 'all'>('all');
   const zone = effectiveZone(site);
-  const list = SPECIES.filter((s) => (layer === 'all' || s.layer === layer) && (!q || (s.name + s.latin + s.functions.join(' ')).toLowerCase().includes(q.toLowerCase())));
+  const list = SPECIES.filter((s) => (layer === 'all' || s.layer === layer) && (!q || (s.name + s.latin + s.functions.join(' ')).toLowerCase().includes(q.toLowerCase()))).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   const sel = SPECIES_BY_ID[o.species];
   const fit = zoneFit(sel, zone);
   return (
@@ -374,9 +374,8 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
       {sp && (
         <>
           <Field label="Species">
-            <select value={o.species} onChange={(e) => { const old = SPECIES.find((s) => s.id === o.species); const nu = SPECIES.find((s) => s.id === e.target.value); onChange({ species: e.target.value, ...(old && nu && new RegExp(`^${old.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\d+)?$`).test(o.name) ? { name: o.name.replace(old.name, nu.name) } : {}) }); }} className={inputCls}>
-              {SPECIES.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
+            <SearchSelect value={o.species || ''} placeholder="Search plants or Latin names" data-pick="species" options={ALL_SPECIES_OPTIONS}
+              onChange={(v) => { const old = SPECIES.find((s) => s.id === o.species); const nu = SPECIES.find((s) => s.id === v); onChange({ species: v, ...(old && nu && new RegExp(`^${old.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\d+)?$`).test(o.name) ? { name: o.name.replace(old.name, nu.name) } : {}) }); }} />
           </Field>
           <div className={`text-xs flex items-center gap-1 ${zoneFit(sp, zone).ok ? 'text-emerald-400' : 'text-amber-400'}`}>
             {zoneFit(sp, zone).ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}{zoneFit(sp, zone).text || 'Set a real address to check the hardiness zone'}
@@ -391,10 +390,8 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
       )}
       {o.type === 'garden' && (
         <Field label="Growing in this bed">
-          <select value={o.crop || ''} onChange={(e) => onChange({ crop: e.target.value || undefined, name: e.target.value ? `${SPECIES_BY_ID[e.target.value].name} bed` : o.name })} className={inputCls}>
-            <option value="">Nothing chosen</option>
-            {SPECIES.filter((x) => x.life === 'annual' || x.layer === 'herb' || x.layer === 'groundcover' || x.layer === 'root').sort((a, b) => a.name.localeCompare(b.name)).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </select>
+          <SearchSelect value={o.crop || ''} placeholder="Search crops" data-pick="crop" pinned={[{ value: '', label: 'Nothing chosen' }]} options={BED_CROP_OPTIONS}
+            onChange={(v) => onChange({ crop: v || undefined, name: v ? `${SPECIES_BY_ID[v].name} bed` : o.name })} />
         </Field>
       )}
       {calendar && (

@@ -4,7 +4,7 @@ A permaculture design studio: an address becomes a 3D site with real slope, clim
 maps, and you design on it. React + three.js in the browser, a small plain-Node server that
 fetches and caches the public data. Read `README.md` for every feature and data source.
 
-you are operating on a fork of the original and current user is not original creator of the repo. User might not be familiar with the code, all the tools and features available choices made and the design decsions and reasoning lead to those. When a new feature is requested, first check if it's already present in some other form or in another place. If yes, let user know and decide whether the existing functionality is suitable or should be extended.
+You are operating on a fork of the original and current user is not original creator of the repo. User might not be familiar with the code, all the tools and features available choices made and the design decsions and reasoning lead to those. When a change or a new feature is requested, first check if it's already present in some other form or in another place or if there is any comments or documentation about it. Feel free to challenge user decisions in such situations e.g. when similar feature already exist or something goes agains project patterns or past decisions. Do not block user decision if he insists, but make sure he's making an informed decision.
 
 ## How it is laid out
 
