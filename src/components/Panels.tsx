@@ -4,7 +4,9 @@ import {
   MapPin, CloudSun, Layers, Activity, ListChecks, BarChart3, Route, Hexagon, Ruler, Sun, AlertTriangle, CheckCircle2, BookOpen, Plus, Sprout, Pencil,
 } from 'lucide-react';
 import type { Feature, SiteObject, Settings, Site, LayerId, JournalEvent, Overlay, SoilUnit } from '../lib/types';
-import { SPECIES, SPECIES_BY_ID, LAYER_NAMES, zoneFit, Layer } from '../lib/plants';
+import { SPECIES_BY_ID, LAYER_NAMES, zoneFit, Layer } from '../lib/plants';
+import { useActiveSpecies } from './useLibrary';
+import type { Species } from '../lib/library';
 import { SLOPE_CLASSES, COMPASS, polygonArea, polylineLength } from '../lib/terrain';
 import { ZONE_COLORS, ZONE_NAMES } from '../lib/mapTexture';
 import { fmtLen, fmtArea, fmtWater, fmtRain, fmtTemp, fmtVol, Units, localizeText, contourChoices, lenIn, lenOut } from '../lib/units';
@@ -13,7 +15,7 @@ import { ModelContext, plantSize } from '../lib/models';
 import { uid } from '../lib/api';
 import { advise, rangesText, SiteClimate, doyLabel } from '../lib/advisor';
 import type { Tool, WaterSettings } from './Viewport3D';
-import { SidebarPanel, Slider, Field, inputCls, Toggle, Btn, Stat, ConfirmBtn, Segmented } from './ui';
+import { SidebarPanel, Slider, Field, inputCls, Toggle, Btn, Stat, ConfirmBtn, Segmented, SearchSelect, SearchOption } from './ui';
 import { guildSpecies, hedgeSpecies, SECTOR_STYLE, ANIMALS, bearing, effectiveZone, FitFn } from '../lib/permaculture';
 import { soilColor } from '../lib/mapTexture';
 import { floodOnSite } from '../lib/checks';
@@ -21,6 +23,7 @@ import type { WatchItem } from '../lib/season';
 import { CloudLightning, Snowflake, Map as MapIcon2 } from 'lucide-react';
 import { Compass, Fence, PawPrint, Rows3, Trees, TreeDeciduous } from 'lucide-react';
 import type { Animal, SectorType } from '../lib/types';
+import { EDITABLE_KINDS, RING_KINDS, editNodes, storedPoints, simplifyNodes } from '../lib/drawing';
 import { money, currency } from '../lib/money';
 
 export interface ToolOpts {
@@ -30,6 +33,8 @@ export interface ToolOpts {
   guildTree: string; hedgeTall: string; hedgeLow: string; sectorType: SectorType; sectorSpread: number;
   keylineSpacing: number; keylineCount: number; paddockAnimal: Animal; paddockHead: number;
   buildingW: number; buildingD: number; buildingH: number; tankL: number; pondR: number; pondDepth: number; gardenW: number; gardenD: number;
+  /** each line tool draws freehand or in straight runs between clicked corners */
+  lineMode: Partial<Record<Tool, 'free' | 'straight'>>;
 }
 
 export const DEFAULT_TOOL_OPTS: ToolOpts = {
@@ -38,7 +43,22 @@ export const DEFAULT_TOOL_OPTS: ToolOpts = {
   pathWidth: 1.5, zoneNumber: 1, species: 'apple',
   guildTree: 'apple', hedgeTall: '', hedgeLow: '', sectorType: 'wind', sectorSpread: 50, keylineSpacing: 8, keylineCount: 4, paddockAnimal: 'chickens', paddockHead: 6,
   buildingW: 8, buildingD: 10, buildingH: 3, tankL: 10000, pondR: 6, pondDepth: 1.5, gardenW: 1.2, gardenD: 4,
+  lineMode: { fence: 'straight' },
 };
+
+/** Freehand or straight runs, for the line tools. */
+function LineMode({ tool, o, set }: { tool: Tool; o: ToolOpts; set: (p: Partial<ToolOpts>) => void }) {
+  const mode = o.lineMode[tool] ?? 'free';
+  return (
+    <div className="space-y-1.5" data-line-mode>
+      <Segmented value={mode} onChange={(m) => set({ lineMode: { ...o.lineMode, [tool]: m } })}
+        options={[{ id: 'straight', label: 'Straight lines', title: 'Click each corner' }, { id: 'free', label: 'Freehand', title: 'Drag to draw' }]} />
+      <p className="text-[11px] text-zinc-500">{mode === 'straight'
+        ? `Click each corner, then double-click or press Enter. Esc or picking another tool also keeps what you have drawn.${tool === 'fence' || tool === 'path' ? ' Click the first corner again to close a loop.' : ''} Corners snap onto lines and shapes already drawn, so a new line can start from the end or the side of the last one. Shift locks the angle to 15° steps; Alt places a corner without snapping.`
+        : 'Click and drag to draw.'}</p>
+    </div>
+  );
+}
 
 const TYPE_NAMES: Record<string, string> = {
   guild: 'Tree guild', hedge: 'Hedgerow', fence: 'Fence', keyline: 'Keyline pattern', sector: 'Sector', paddock: 'Paddock', boundary: 'Property line',
@@ -48,6 +68,11 @@ const TYPE_NAMES: Record<string, string> = {
 export const typeName = (t: string) => TYPE_NAMES[t] || t;
 
 const EVENT_TYPES: JournalEvent['type'][] = ['watered', 'pruned', 'fed', 'mulched', 'harvested', 'issue', 'treated', 'note', 'planted', 'built'];
+/** A plant as a search option: found by its common or Latin name, shown with its leaf colour. */
+const speciesOption = (s: Species, hint?: string): SearchOption => ({ value: s.id, label: s.name, hint, keywords: s.latin, color: s.leaf });
+const isBedCrop = (x: Species) => x.life === 'annual' || x.layer === 'herb' || x.layer === 'groundcover' || x.layer === 'root';
+/** The switched-on plants, plus the one already chosen even when its pack is now off. */
+const withCurrent = (list: Species[], id?: string) => (id && SPECIES_BY_ID[id] && !list.includes(SPECIES_BY_ID[id]) ? [...list, SPECIES_BY_ID[id]] : list);
 
 // ------------------------------------------------------------------ tool options
 export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fit, present = [], onImportBoundary }: {
@@ -55,6 +80,7 @@ export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fi
   fit?: FitFn; present?: string[]; onImportBoundary?: () => void;
 }) {
   const L = (m: number) => fmtLen(m, units);
+  const SPECIES = useActiveSpecies();
   const maxBrush = Math.max(20, Math.round(grid.size / 4));
   if (['raise', 'lower', 'smooth', 'flatten'].includes(tool)) return (
     <SidebarPanel title="Terrain brush" icon={MountainSnow}>
@@ -90,13 +116,14 @@ export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fi
           <Slider label="Berm height" value={o.bermHeight} min={0.1} max={3} step={0.05} onChange={(v) => set({ bermHeight: v })} display={L(o.bermHeight)} />
         </>
       )}
-      {tool !== 'contour' && <p className="text-xs text-zinc-500">Click and drag across the land to draw it.</p>}
+      {tool !== 'contour' && <LineMode tool={tool} o={o} set={set} />}
     </SidebarPanel>
   );
   if (tool === 'path') return (
     <SidebarPanel title="Path" icon={Route}>
       <Slider label="Width" value={o.pathWidth} min={0.4} max={6} step={0.1} onChange={(v) => set({ pathWidth: v })} display={L(o.pathWidth)} />
-      <p className="text-xs text-zinc-500">Click and drag to draw a path. It is painted onto the ground.</p>
+      <LineMode tool={tool} o={o} set={set} />
+      <p className="text-xs text-zinc-500">It is painted onto the ground.</p>
     </SidebarPanel>
   );
   if (tool === 'boundary') return (
@@ -122,15 +149,14 @@ export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fi
   if (tool === 'plant') return <PlantPicker o={o} set={set} site={site} />;
   const zone = effectiveZone(site);
   if (tool === 'guild') {
-    const centres = SPECIES.filter((sp) => ['fruit-tree', 'nut-tree'].includes(sp.category) && sp.life === 'perennial').sort((a, b) => a.name.localeCompare(b.name));
+    const centres = SPECIES.filter((sp) => ['fruit-tree', 'nut-tree'].includes(sp.category) && sp.life === 'perennial');
     const c = SPECIES_BY_ID[o.guildTree];
     const members = c ? guildSpecies(c, zone, fit, site) : [];
     return (
       <SidebarPanel title="Tree guild" icon={TreeDeciduous}>
         <Field label="Centre tree">
-          <select value={o.guildTree} onChange={(e) => set({ guildTree: e.target.value })} className={inputCls}>
-            {centres.map((sp) => <option key={sp.id} value={sp.id}>{sp.name}{zoneFit(sp, zone).ok ? '' : ' (outside your zone)'}</option>)}
-          </select>
+          <SearchSelect value={o.guildTree} onChange={(v) => set({ guildTree: v })} placeholder="Search trees" data-pick="guild-tree"
+            options={centres.map((sp) => speciesOption(sp, zoneFit(sp, zone).ok ? undefined : '(outside your zone)'))} />
         </Field>
         <div className="space-y-1.5">
           {members.map((m) => (
@@ -148,28 +174,28 @@ export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fi
   }
   if (tool === 'hedge') {
     const auto = hedgeSpecies(zone, fit, present, site);
-    const tallOpts = SPECIES.filter((sp) => sp.life === 'perennial' && sp.heightM >= 4).sort((a, b) => a.name.localeCompare(b.name));
-    const lowOpts = SPECIES.filter((sp) => sp.life === 'perennial' && sp.layer === 'shrub').sort((a, b) => a.name.localeCompare(b.name));
+    const tallOpts = SPECIES.filter((sp) => sp.life === 'perennial' && sp.heightM >= 4).map((sp) => speciesOption(sp));
+    const lowOpts = SPECIES.filter((sp) => sp.life === 'perennial' && sp.layer === 'shrub').map((sp) => speciesOption(sp));
     return (
       <SidebarPanel title="Hedgerow and windbreak" icon={Trees}>
         <Field label="Tall row">
-          <select value={o.hedgeTall} onChange={(e) => set({ hedgeTall: e.target.value })} className={inputCls}>
-            <option value="">Best for my site ({auto.tall?.name ?? 'none'})</option>
-            {tallOpts.map((sp) => <option key={sp.id} value={sp.id}>{sp.name}</option>)}
-          </select>
+          <SearchSelect value={o.hedgeTall} onChange={(v) => set({ hedgeTall: v })} placeholder="Search tall plants" data-pick="hedge-tall"
+            pinned={[{ value: '', label: `Best for my site (${auto.tall?.name ?? 'none'})` }]} options={tallOpts} />
         </Field>
         <Field label="Shrub row">
-          <select value={o.hedgeLow} onChange={(e) => set({ hedgeLow: e.target.value })} className={inputCls}>
-            <option value="">Best for my site ({auto.low?.name ?? 'none'})</option>
-            {lowOpts.map((sp) => <option key={sp.id} value={sp.id}>{sp.name}</option>)}
-          </select>
+          <SearchSelect value={o.hedgeLow} onChange={(v) => set({ hedgeLow: v })} placeholder="Search shrubs" data-pick="hedge-low"
+            pinned={[{ value: '', label: `Best for my site (${auto.low?.name ?? 'none'})` }]} options={lowOpts} />
         </Field>
-        <p className="text-xs text-zinc-500">Drag a line across the wind. A windbreak shelters about ten times its height downwind; put it on the side your wind sector comes from. The best-for-my-site picks suit your climate and soil, never spread, and never host a disease of what you have planted.</p>
+        <LineMode tool={tool} o={o} set={set} />
+        <p className="text-xs text-zinc-500">Draw the line across the wind. A windbreak shelters about ten times its height downwind; put it on the side your wind sector comes from. The best-for-my-site picks suit your climate and soil, never spread, and never host a disease of what you have planted.</p>
       </SidebarPanel>
     );
   }
   if (tool === 'fence') return (
-    <SidebarPanel title="Fence" icon={Fence}><p className="text-xs text-zinc-400">Drag along the line. Posts are drawn every 2.5 m (8 ft) and the length shows when you select it, for ordering wire and posts.</p></SidebarPanel>
+    <SidebarPanel title="Fence" icon={Fence}>
+      <LineMode tool={tool} o={o} set={set} />
+      <p className="text-xs text-zinc-400">Posts are drawn every 2.5 m (8 ft) and the length shows when you select it, for ordering wire and posts. Select a fence afterwards to move, add or remove its corners.</p>
+    </SidebarPanel>
   );
   if (tool === 'keyline') return (
     <SidebarPanel title="Keyline pattern" icon={Rows3}>
@@ -238,10 +264,11 @@ export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fi
 }
 
 function PlantPicker({ o, set, site }: { o: ToolOpts; set: (p: Partial<ToolOpts>) => void; site: Site }) {
+  const SPECIES = useActiveSpecies();
   const [q, setQ] = useState('');
   const [layer, setLayer] = useState<Layer | 'all'>('all');
   const zone = effectiveZone(site);
-  const list = SPECIES.filter((s) => (layer === 'all' || s.layer === layer) && (!q || (s.name + s.latin + s.functions.join(' ')).toLowerCase().includes(q.toLowerCase())));
+  const list = SPECIES.filter((s) => (layer === 'all' || s.layer === layer) && (!q || (s.name + s.latin + s.functions.join(' ')).toLowerCase().includes(q.toLowerCase()))).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   const sel = SPECIES_BY_ID[o.species];
   const fit = zoneFit(sel, zone);
   return (
@@ -337,6 +364,9 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
   const calendar = useMemo(() => (sc && cropId && SPECIES_BY_ID[cropId] ? advise(SPECIES_BY_ID[cropId], sc, null, o.type === 'garden' ? 1 : 2, site.soil) : null), [sc, cropId, site.soil]);
   const sp = o.type === 'plant' ? SPECIES_BY_ID[o.species || ''] : null;
   const zone = effectiveZone(site);
+  const active = useActiveSpecies();
+  const speciesOptions = useMemo(() => withCurrent(active, o.species).map((s) => speciesOption(s)), [active, o.species]);
+  const cropOptions = useMemo(() => withCurrent(active.filter(isBedCrop), o.crop).map((s) => speciesOption(s)), [active, o.crop]);
   const L = (m: number) => fmtLen(m, units);
   const [evType, setEvType] = useState<JournalEvent['type']>('watered');
   const [evText, setEvText] = useState('');
@@ -351,9 +381,8 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
       {sp && (
         <>
           <Field label="Species">
-            <select value={o.species} onChange={(e) => { const old = SPECIES.find((s) => s.id === o.species); const nu = SPECIES.find((s) => s.id === e.target.value); onChange({ species: e.target.value, ...(old && nu && new RegExp(`^${old.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\d+)?$`).test(o.name) ? { name: o.name.replace(old.name, nu.name) } : {}) }); }} className={inputCls}>
-              {SPECIES.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
+            <SearchSelect value={o.species || ''} placeholder="Search plants or Latin names" data-pick="species" options={speciesOptions}
+              onChange={(v) => { const old = SPECIES_BY_ID[o.species || '']; const nu = SPECIES_BY_ID[v]; onChange({ species: v, ...(old && nu && new RegExp(`^${old.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\d+)?$`).test(o.name) ? { name: o.name.replace(old.name, nu.name) } : {}) }); }} />
           </Field>
           <div className={`text-xs flex items-center gap-1 ${zoneFit(sp, zone).ok ? 'text-emerald-400' : 'text-amber-400'}`}>
             {zoneFit(sp, zone).ok ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} />}{zoneFit(sp, zone).text || 'Set a real address to check the hardiness zone'}
@@ -368,10 +397,8 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
       )}
       {o.type === 'garden' && (
         <Field label="Growing in this bed">
-          <select value={o.crop || ''} onChange={(e) => onChange({ crop: e.target.value || undefined, name: e.target.value ? `${SPECIES_BY_ID[e.target.value].name} bed` : o.name })} className={inputCls}>
-            <option value="">Nothing chosen</option>
-            {SPECIES.filter((x) => x.life === 'annual' || x.layer === 'herb' || x.layer === 'groundcover' || x.layer === 'root').sort((a, b) => a.name.localeCompare(b.name)).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </select>
+          <SearchSelect value={o.crop || ''} placeholder="Search crops" data-pick="crop" pinned={[{ value: '', label: 'Nothing chosen' }]} options={cropOptions}
+            onChange={(v) => onChange({ crop: v || undefined, name: v ? `${SPECIES_BY_ID[v].name} bed` : o.name })} />
         </Field>
       )}
       {calendar && (
@@ -453,13 +480,13 @@ export function ObjectPanel({ o, onChange, onDelete, onDuplicate, site, units, c
         <Btn className="flex-1" onClick={onDuplicate}><Copy size={13} /> Duplicate</Btn>
         <Btn kind="danger" className="flex-1" onClick={onDelete}><Trash2 size={13} /> Delete</Btn>
       </div>
-      <p className="text-[11px] text-zinc-600">Drag it on the map with the Select tool to move it. Delete key removes it.</p>
+      <p className="text-[11px] text-zinc-600">Drag it on the map with the Select tool to move it. Ctrl or ⌘ C and V copy it to where you point, D duplicates, Delete removes it.</p>
     </SidebarPanel>
   );
 }
 
 // ------------------------------------------------------------------ selected feature
-export function FeaturePanel({ f, onChange, onDelete, units, onGuide, hasClimate }: { f: Feature; onChange: (p: Partial<Feature>) => void; onDelete: () => void; units: Units; onGuide?: () => void; hasClimate?: boolean }) {
+export function FeaturePanel({ f, onChange, onDelete, onDuplicate, units, onGuide, hasClimate }: { f: Feature; onChange: (p: Partial<Feature>) => void; onDelete: () => void; onDuplicate?: () => void; units: Units; onGuide?: () => void; hasClimate?: boolean }) {
   const len = polylineLength(f.points);
   const title = { path: 'Path', zone: 'Zone', swale: 'Swale', berm: 'Berm', fence: 'Fence', keyline: 'Keyline', sector: 'Sector', paddock: 'Paddock', boundary: 'Property line' }[f.kind];
   return (
@@ -525,9 +552,29 @@ export function FeaturePanel({ f, onChange, onDelete, units, onGuide, hasClimate
           </>
         );
       })()}
+      {EDITABLE_KINDS.includes(f.kind) && f.group !== 'auto' && <CornerTools f={f} onChange={onChange} />}
       <Field label="Notes"><textarea value={f.notes || ''} onChange={(e) => onChange({ notes: e.target.value })} rows={2} className={inputCls} /></Field>
-      <Btn kind="danger" className="w-full" onClick={onDelete}><Trash2 size={13} /> Delete</Btn>
+      <div className="flex gap-2">
+        {onDuplicate && <Btn className="flex-1" onClick={onDuplicate} title="Duplicate (Ctrl/⌘ D). Ctrl/⌘ C and V paste it where you point."><Copy size={13} /> Duplicate</Btn>}
+        <Btn kind="danger" className="flex-1" onClick={onDelete}><Trash2 size={13} /> Delete</Btn>
+      </div>
     </SidebarPanel>
+  );
+}
+
+/** The corners of a line or shape: how to edit them, a loop switch for fences and paths, and a tidy-up for hand-drawn ones. */
+function CornerTools({ f, onChange }: { f: Feature; onChange: (p: Partial<Feature>) => void }) {
+  const { nodes, closed } = editNodes(f);
+  const ring = RING_KINDS.includes(f.kind);
+  const tidy = simplifyNodes(nodes, closed, 0.5);
+  return (
+    <div className="space-y-2 pt-2 border-t border-zinc-800" data-corner-tools>
+      <div className="text-xs text-zinc-300"><b className="font-semibold text-zinc-100">{nodes.length} corners.</b> <span className="text-zinc-500">With the Select tool, drag a white corner to move it, drag an amber dot to add a corner there, and double-click (or Alt-click) a corner to remove it. Corners snap onto other lines and shapes; hold Shift to lock the angle, Alt to stop snapping.</span></div>
+      {!ring && nodes.length >= 3 && <Toggle id={`loop-${f.id}`} label="Closed loop" checked={closed} onChange={(v) => onChange({ points: storedPoints(f.kind, nodes, v) })} />}
+      {tidy.length < nodes.length && nodes.length > 12 && (
+        <Btn className="w-full" onClick={() => onChange({ points: storedPoints(f.kind, tidy, closed) })} title="Keeps the shape within 0.5 m (20 in)">Fewer corners ({nodes.length} to {tidy.length})</Btn>
+      )}
+    </div>
   );
 }
 
@@ -666,7 +713,7 @@ const LAYER_LABELS: Record<LayerId, string> = {
   existing: 'Roads, buildings and streams on the map', hazards: 'Flood areas and wetlands',
 };
 
-export function LayersPanel({ s, set, counts, hasSatellite, onClearAll }: { s: Settings; set: (p: Partial<Settings>) => void; counts: Record<LayerId, number>; hasSatellite: boolean; onClearAll: () => void }) {
+export function LayersPanel({ s, set, counts, onClearAll }: { s: Settings; set: (p: Partial<Settings>) => void; counts: Record<LayerId, number>; onClearAll: () => void }) {
   return (
     <SidebarPanel title="Layers and display" icon={Layers}>
       <div className="space-y-1.5">
@@ -684,8 +731,6 @@ export function LayersPanel({ s, set, counts, hasSatellite, onClearAll }: { s: S
         <p className="text-[11px] text-zinc-500">Walk the client through the build one year at a time. Existing things always show.</p>
       </div>
       <div className="pt-2 border-t border-zinc-800 space-y-3">
-        <Toggle id="sat" label={hasSatellite ? 'Satellite photo' : 'Satellite photo (none for this site)'} checked={s.satellite && hasSatellite} onChange={(v) => set({ satellite: v })} />
-        {s.satellite && hasSatellite && <Slider label="Photo opacity" value={s.imageOpacity} min={0} max={1} step={0.05} onChange={(v) => set({ imageOpacity: v })} display={`${Math.round(s.imageOpacity * 100)}%`} />}
         <Toggle id="grid" label="Measuring grid" checked={s.grid} onChange={(v) => set({ grid: v })} />
         <Slider label="Vertical exaggeration" value={s.exaggeration} min={0.5} max={5} step={0.1} onChange={(v) => set({ exaggeration: v })} display={`${s.exaggeration.toFixed(1)}x`} />
         <Segmented value={s.units} onChange={(u) => set({ units: u })} options={[{ id: 'imperial', label: 'Feet, acres, gallons' }, { id: 'metric', label: 'Metres, hectares, litres' }]} />

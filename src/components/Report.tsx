@@ -21,11 +21,13 @@ interface Props {
   name: string; site: Site; objects: SiteObject[]; features: Feature[]; stats: any; units: Units; image: string; plan: string; onClose: () => void; sc?: SiteClimate | null;
   brief?: Brief; goals?: string[]; prices?: Record<string, number>; water?: WaterUseIn; profile?: Profile; proposal?: string;
   onProposal: (text: string) => void; onDraft?: () => Promise<void>; slopeAt?: (x: number, y: number) => number; wetAt?: (x: number, y: number) => boolean;
+  /** the satellite photo is shown under the design, so its credit belongs on the report */
+  satellite?: boolean;
 }
 
 import { money } from '../lib/money';
 
-export default function Report({ name, site, objects, features, stats, units, image, plan, onClose, sc, brief = {}, goals = [], prices = {}, water = {}, profile = {}, proposal = '', onProposal, onDraft, slopeAt, wetAt }: Props) {
+export default function Report({ name, site, objects, features, stats, units, image, plan, onClose, sc, brief = {}, goals = [], prices = {}, water = {}, profile = {}, proposal = '', onProposal, onDraft, slopeAt, wetAt, satellite = true }: Props) {
   const d = useMemo(() => designSummary(site, objects, features), [site, objects, features]);
   const c = site.climate, s = site.soil, ref = site.surroundings;
   const flood = floodOnSite(site);
@@ -249,7 +251,7 @@ export default function Report({ name, site, objects, features, stats, units, im
           ))}</tbody></table>
         </>)}
 
-        <div className="text-[10px] text-zinc-400 mt-8">{profile.business ? `${profile.business}${profile.website ? ` · ${profile.website}` : ''}. ` : ''}Made with Permascape 3D. Imagery © Esri, Maxar, Earthstar Geographics. Elevation: USGS 3DEP or AWS Terrain Tiles. Places, roads and buildings © OpenStreetMap contributors. Climate: Open-Meteo. {ref && !Object.values(ref.errors || {}).includes('US only') ? 'Soil: USDA NRCS SSURGO. Flood zones: FEMA National Flood Hazard Layer. Wetlands: US Fish and Wildlife Service. Streams: USGS National Hydrography Dataset. ' : ''}Planning aid only: confirm property lines with a survey and check local codes, permits and a site visit before digging.</div>
+        <div className="text-[10px] text-zinc-400 mt-8">{profile.business ? `${profile.business}${profile.website ? ` · ${profile.website}` : ''}. ` : ''}Made with Permascape 3D. {satellite ? 'Imagery © Esri, Maxar, Earthstar Geographics. ' : ''}Elevation: USGS 3DEP or AWS Terrain Tiles. Places, roads and buildings © OpenStreetMap contributors. Climate: Open-Meteo. {ref && !Object.values(ref.errors || {}).includes('US only') ? 'Soil: USDA NRCS SSURGO. Flood zones: FEMA National Flood Hazard Layer. Wetlands: US Fish and Wildlife Service. Streams: USGS National Hydrography Dataset. ' : ''}Planning aid only: confirm property lines with a survey and check local codes, permits and a site visit before digging.</div>
       </div>
     </div>
   );

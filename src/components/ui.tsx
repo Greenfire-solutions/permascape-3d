@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, X, Check } from 'lucide-react';
+import { ChevronDown, X, Check, Search } from 'lucide-react';
 
 export const SidebarPanel = ({ title, icon: Icon, children, defaultOpen = true, right }: {
   title: string; icon: any; children: React.ReactNode; defaultOpen?: boolean; right?: React.ReactNode;
@@ -174,3 +174,76 @@ export const Sheet = ({ title, subtitle, icon: Icon, onClose, children, actions 
     </div>
   </div>
 );
+
+export interface SearchOption { value: string; label: string; hint?: string; keywords?: string; color?: string }
+
+/** Natural A to Z: "Apple" before "apricot", and "2a" before "10a". */
+const byLabel = (a: SearchOption, b: SearchOption) => a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' });
+
+/**
+ * A dropdown with a search box, for lists too long to scroll by eye. Options are always shown
+ * A to Z; `pinned` options (such as "Nothing chosen") stay on top in the order given.
+ * The list opens in place rather than floating, so a sidebar panel never clips it.
+ */
+export function SearchSelect({ value, options, pinned = [], onChange, placeholder = 'Type to search', className = '', title, ...rest }: {
+  value: string; options: SearchOption[]; pinned?: SearchOption[]; onChange: (v: string) => void; placeholder?: string; className?: string; title?: string; [data: `data-${string}`]: any;
+}) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState('');
+  const [hi, setHi] = useState(0);
+  const ref = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const sorted = React.useMemo(() => [...options].sort(byLabel), [options]);
+  const all = [...pinned, ...sorted];
+  const current = all.find((o) => o.value === value);
+  const needle = q.trim().toLowerCase();
+  const shown = needle ? [...pinned, ...sorted].filter((o) => (o.label + ' ' + (o.hint || '') + ' ' + (o.keywords || '')).toLowerCase().includes(needle)) : all;
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    window.addEventListener('mousedown', close);
+    return () => window.removeEventListener('mousedown', close);
+  }, [open]);
+  useEffect(() => { listRef.current?.querySelector(`[data-i="${hi}"]`)?.scrollIntoView({ block: 'nearest' }); }, [hi, open]);
+
+  const openList = () => { setQ(''); setHi(Math.max(0, all.findIndex((o) => o.value === value))); setOpen(true); };
+  const pick = (o: SearchOption) => { setOpen(false); if (o.value !== value) onChange(o.value); };
+  const onKey = (e: React.KeyboardEvent) => {
+    e.stopPropagation(); // keep the 3D view's shortcuts out of the search box
+    if (e.key === 'ArrowDown') { e.preventDefault(); setHi((h) => Math.min(shown.length - 1, h + 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setHi((h) => Math.max(0, h - 1)); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (shown[hi]) pick(shown[hi]); }
+    else if (e.key === 'Escape') { e.preventDefault(); setOpen(false); }
+  };
+
+  return (
+    <div ref={ref} className={`relative ${className}`} title={title} {...rest} data-search-select>
+      {!open ? (
+        <button type="button" onClick={openList} className={`${inputCls} flex items-center gap-2 text-left`}>
+          {current?.color && <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: current.color }} />}
+          <span className="flex-1 min-w-0 truncate">{current ? current.label : <span className="text-zinc-500">Choose</span>}{current?.hint && <span className="text-zinc-500"> {current.hint}</span>}</span>
+          <ChevronDown size={14} className="text-zinc-500 shrink-0" />
+        </button>
+      ) : (
+        <div className="space-y-1">
+          <div className="relative">
+            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500" />
+            <input autoFocus value={q} onChange={(e) => { setQ(e.target.value); setHi(0); }} onKeyDown={onKey} placeholder={placeholder} className={`${inputCls} pl-8`} aria-label={placeholder} />
+          </div>
+          <div ref={listRef} role="listbox" className="max-h-56 overflow-y-auto scroll-thin border border-zinc-800 rounded-lg bg-zinc-950/80 py-1">
+            {shown.map((o, i) => (
+              <button type="button" key={o.value} data-i={i} role="option" aria-selected={o.value === value} onMouseEnter={() => setHi(i)} onClick={() => pick(o)}
+                className={`w-full text-left px-2.5 py-1.5 flex items-center gap-2 text-sm ${i === hi ? 'bg-white/[0.07]' : ''} ${o.value === value ? 'text-emerald-200' : 'text-zinc-200'}`}>
+                {o.color && <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: o.color }} />}
+                <span className="flex-1 min-w-0 truncate">{o.label}{o.hint && <span className="text-zinc-500"> {o.hint}</span>}</span>
+                {o.value === value && <Check size={13} className="shrink-0" />}
+              </button>
+            ))}
+            {!shown.length && <div className="px-2.5 py-2 text-xs text-zinc-500">Nothing matches.</div>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

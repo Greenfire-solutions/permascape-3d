@@ -1,5 +1,6 @@
 // Everything drawn flat on the ground goes into one canvas that becomes the terrain texture:
-// satellite photo or hillshade, the analysis overlay, contours, zones, paths and earthwork lines.
+// hillshade, the pictures under the design (satellite photo, your own drone photos and plans),
+// the analysis overlay, contours, zones, paths and earthwork lines.
 import type { Feature, Settings, Surroundings } from './types';
 import { Grid, contourSegments, slopeGrid, SLOPE_CLASSES, gradientAt } from './terrain';
 import { SECTOR_STYLE, ANIMALS } from './permaculture';
@@ -43,8 +44,11 @@ export function soilColor(drainage: string | null, i: number) {
   return ['#84cc16', '#eab308', '#a855f7', '#ec4899', '#22c55e', '#f59e0b'][i % 6];
 }
 
+/** A picture already stretched over the whole site square, north up, with how see-through it is. */
+export interface GroundImage { img: CanvasImageSource; opacity: number }
+
 export function composeMap(
-  canvas: HTMLCanvasElement, g: Grid, satellite: HTMLCanvasElement | null, s: Settings, a: Analysis,
+  canvas: HTMLCanvasElement, g: Grid, under: GroundImage[], s: Settings, a: Analysis,
   features: Feature[], selectedId: string | null, ref?: Surroundings | null,
 ) {
   if (canvas.width !== TEX) canvas.width = canvas.height = TEX;
@@ -71,11 +75,13 @@ export function composeMap(
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(small, 0.5, 0.5, g.n, g.n, 0, 0, W, W);
 
-  if (satellite && s.satellite) {
-    ctx.globalAlpha = s.imageOpacity;
-    ctx.drawImage(satellite, 0, 0, W, W);
-    ctx.globalAlpha = 1;
+  // 1b. the pictures, bottom to top
+  for (const u of under) {
+    if (u.opacity <= 0) continue;
+    ctx.globalAlpha = u.opacity;
+    ctx.drawImage(u.img, 0, 0, W, W);
   }
+  ctx.globalAlpha = 1;
 
   // 2. analysis overlay
   const ov = s.overlay;
@@ -139,7 +145,7 @@ export function composeMap(
     for (const h of g.heights) { if (h < hmin) hmin = h; if (h > hmax) hmax = h; }
     let step = s.contourInterval;
     while ((hmax - hmin) / step > 150) step *= 2;
-    const onPhoto = satellite && s.satellite && s.imageOpacity > 0.3;
+    const onPhoto = under.some((u) => u.opacity > 0.3); // light lines over a photo, dark over the bare hillshade
     for (let lv = Math.ceil(hmin / step) * step, k = Math.ceil(hmin / step); lv <= hmax; lv += step, k++) {
       const major = k % 5 === 0;
       const seg = contourSegments(g, lv);

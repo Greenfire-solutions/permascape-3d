@@ -54,6 +54,35 @@ test('projects: save, list, load, delete', async () => {
   assert.equal((await fetch(`${B}/api/projects/${p.id}`)).status, 404);
 });
 
+test('project pictures: store, serve, refuse, prune, and go with the project', async () => {
+  const id = 'test-site-images';
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40, 1)]);
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(40, 2)]);
+  const img = (name) => `${B}/api/projects/${id}/images/${name}`;
+  assert.equal((await fetch(img('a-1.png'), { method: 'PUT', body: png })).status, 200);
+  assert.equal((await fetch(img('b-2.jpg'), { method: 'PUT', body: jpg })).status, 200);
+  const got = await fetch(img('a-1.png'));
+  assert.equal(got.status, 200);
+  assert.equal(got.headers.get('content-type'), 'image/png');
+  assert.ok(Buffer.from(await got.arrayBuffer()).equals(png));
+  assert.equal((await fetch(img('c-3.png'), { method: 'PUT', body: jpg })).status, 400, 'a JPEG sent as PNG is refused');
+  assert.equal((await fetch(img('x.gif'), { method: 'PUT', body: png })).status, 400, 'only jpg and png names');
+  assert.equal((await fetch(`${B}/api/projects/${id}/images/..%2F..%2Fprofile.json`)).status, 400, 'no way out of the folder');
+  assert.equal((await fetch(`${B}/api/projects/..%2Fx/images/a-1.png`)).status, 400);
+  assert.equal((await fetch(img('zzz.png'))).status, 404);
+  // the pictures do not show up as projects
+  assert.equal((await (await fetch(`${B}/api/projects`)).json()).projects.length, 0);
+  const pr = await (await fetch(img('prune'), { method: 'POST', body: JSON.stringify({ keep: ['b-2.jpg'] }) })).json();
+  assert.equal(pr.removed, 1);
+  assert.equal((await fetch(img('a-1.png'))).status, 404, 'pruned');
+  assert.equal((await fetch(img('b-2.jpg'))).status, 200, 'kept');
+  // deleting the project moves its pictures aside with it
+  await fetch(`${B}/api/projects/${id}`, { method: 'PUT', body: JSON.stringify({ id, name: 'Pictures', site: {}, objects: [], features: [] }) });
+  assert.equal((await fetch(`${B}/api/projects/${id}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await fetch(img('b-2.jpg'))).status, 404);
+  assert.ok(fs.readdirSync(path.join(DATA, 'projects')).some((f) => f.startsWith(`${id}.images.deleted-`)));
+});
+
 test('refuses bad ids, mismatched ids and bad numbers', async () => {
   assert.equal((await fetch(`${B}/api/projects/..%2Fetc`)).status, 400);
   assert.equal((await fetch(`${B}/api/projects/abc`, { method: 'PUT', body: JSON.stringify({ id: 'xyz' }) })).status, 400);

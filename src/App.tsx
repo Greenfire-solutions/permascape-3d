@@ -19,15 +19,22 @@ import { setCurrency, money } from './lib/money';
 import { usesImperial } from './lib/siteLoader';
 import type { Brief } from './lib/types';
 import { designSummary } from './lib/summary';
-import { SPECIES, LAYER_NAMES, zoneFit } from './lib/plants';
+import { LAYER_NAMES, zoneFit } from './lib/plants';
+import { setEnabledPacks, enabledPacks, activeSpecies } from './lib/library';
+import { useActiveSpecies } from './components/useLibrary';
 import { advise } from './lib/advisor';
 import type { AiAction, AiTurn } from './lib/types';
 import { Ring, Segmented } from './components/ui';
-import Viewport3D, { Tool, ViewportHandle, OverlayLine, WaterSettings, PLACE_TOOLS } from './components/Viewport3D';
+import Viewport3D, { Tool, ViewportHandle, OverlayLine, WaterSettings, PLACE_TOOLS, LINE_TOOLS, EditShape, Mods, AlignImage } from './components/Viewport3D';
+import { ImageLayersPanel, AlignBar, AlignMode } from './components/ImageLayers';
+import MatchPoints, { MatchRef } from './components/MatchPoints';
+import { initialLayers, fitToSite, squareUp, Quad } from './lib/imageLayers';
+import { prepareUpload, uploadImage, pruneImages, copyImages, embedImages, unpackImages, loadImage, imageUrl, warpToSite } from './lib/imageWarp';
+import { EDITABLE_KINDS, editNodes, storedPoints, snapPoint, lockAngle, simplify, dedupe, Pt } from './lib/drawing';
 import StartDialog from './components/StartDialog';
 import Report from './components/Report';
 import ZoneGuide, { WildPlants } from './components/ZoneGuide';
-import { Modal, Btn, inputCls } from './components/ui';
+import { Modal, Btn, inputCls, SearchSelect } from './components/ui';
 import {
   ToolPanel, ObjectPanel, FeaturePanel, SitePanel, AnalysisPanel, LayersPanel, TasksPanel, SummaryPanel, SunBadge, ExistingConditions,
   ToolOpts, DEFAULT_TOOL_OPTS, typeName,
@@ -36,13 +43,13 @@ import { Menu } from './components/ui';
 import { LIBRARY_BY_ID } from './lib/library';
 import { buildSiteClimate, microclimate, ZoneConditions, Advice, jobsBetween } from './lib/advisor';
 import type { Species } from './lib/library';
-import type { DesignState, Feature, Project, Settings, SiteObject, LayerId, ObjectType } from './lib/types';
+import type { DesignState, Feature, Project, Settings, SiteObject, LayerId, ObjectType, ImageLayer } from './lib/types';
 import { DEFAULT_SETTINGS, LAYER_OF } from './lib/types';
 import {
   Grid, heightAt, slopeAspectAt, compassName, contourThrough, applyEarthwork, digPond, terrainStats, slopeGrid,
-  pointInPolygon, polygonArea, distanceToPolyline, gradientAt, compassName as compass,
+  pointInPolygon, polygonArea, distanceToPolyline, polylineLength, gradientAt, compassName as compass,
 } from './lib/terrain';
-import { composeMap, Analysis, ZONE_COLORS, ZONE_NAMES, TEX } from './lib/mapTexture';
+import { composeMap, Analysis, ZONE_COLORS, ZONE_NAMES, TEX, GroundImage } from './lib/mapTexture';
 import { SPECIES_BY_ID } from './lib/plants';
 import { sunPosition, siteInstant } from './lib/sun';
 import { ModelContext, footprint, shadeHeight } from './lib/models';
@@ -128,9 +135,11 @@ export default function App() {
   const [hour, setHour] = useState(13);
   const [yearsAhead, setYearsAhead] = useState(0);
   const [playing, setPlaying] = useState<'day' | 'years' | null>(null);
-  const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
+  const [hover, setHover] = useState<{ x: number; y: number; shift?: boolean; alt?: boolean } | null>(null);
   const [measure, setMeasure] = useState<[number, number][]>([]);
   const [zoneDraft, setZoneDraft] = useState<[number, number][]>([]);
+  const [lineDraft, setLineDraft] = useState<[number, number][]>([]);
+  const draftTool = useRef<Tool>('fence'); // the tool a straight-line draft was started with
   const [analysis, setAnalysis] = useState<Analysis>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [mapVersion, setMapVersion] = useState(0);
@@ -159,6 +168,13 @@ export default function App() {
   const [catchment, setCatchment] = useState<any>(null);
   const [panelOpen, setPanelOpen] = useState(false); // the side panel on a phone
   const [planImg, setPlanImg] = useState('');
+  // your own pictures under the design: which one is being lined up, and the loaded pictures by file
+  const [align, setAlign] = useState<{ id: string; mode: AlignMode } | null>(null);
+  const [matching, setMatching] = useState<string | null>(null); // the picture open in the Match points window
+  const [imgEls, setImgEls] = useState<Record<string, HTMLImageElement | 'error'>>({});
+  const loadingImgs = useRef(new Set<string>());
+  const warpCache = useRef(new Map<string, HTMLCanvasElement>());
+  const [pendingImage, setPendingImage] = useState<File | null>(null);
   const boundaryInput = useRef<HTMLInputElement>(null);
   useEffect(() => { fetchProfile().then((p) => { setCurrency(p.currency); setProfile(p); }).catch(() => {}); }, [workspace]);
   useEffect(() => { fetch('/api/ai/status').then((r) => r.json()).then((j) => setAiAvailable(!!j.available)).catch(() => setAiAvailable(false)); }, []);
@@ -176,7 +192,7 @@ export default function App() {
   const setSettings = (p: Partial<Settings>) => { setSettingsState((s) => ({ ...s, ...p })); setDirty(true); };
   const setOpts = (p: Partial<ToolOpts>) => setOptsState((s) => ({ ...s, ...p }));
   const setWater = (p: Partial<WaterSettings>) => setWaterState((s) => ({ ...s, ...p }));
-  const setTool = (t: Tool) => { setToolState(t); setMeasure([]); setZoneDraft([]); if (t !== 'select') setSel(null); setTab('inspect'); setWorkspace(null); };
+  const setTool = (t: Tool) => { setToolState(t); setMeasure([]); setZoneDraft([]); if (t !== 'select') setSel(null); setTab('inspect'); setWorkspace(null); setAlign(null); };
 
   const grid: Grid | null = useMemo(() => (design && site ? { heights: design.heights, n: site.n, size: site.size } : null), [design?.heights, site?.n, site?.size]);
   const stats = useMemo(() => (grid ? terrainStats(grid, original) : null), [grid, original]);
@@ -192,9 +208,10 @@ export default function App() {
   const sun = useMemo(() => sunPosition(siteInstant(viewDay, hour, lon), lat, lon), [viewDay, hour, lat, lon]);
 
   // ---------------------------------------------------------------- history
-  const commit = useCallback((patch: Partial<DesignState>, key?: string) => {
+  const commit = useCallback((change: Partial<DesignState> | ((cur: DesignState) => Partial<DesignState>), key?: string) => {
     setHist((h) => {
       const cur = h.stack[h.step];
+      const patch = typeof change === 'function' ? change(cur) : change;
       const next = { ...cur, ...patch };
       // the measured sun and wind sectors radiate from the home: when it moves, they move with it
       if (patch.objects) next.features = followHome(next.objects, next.features);
@@ -218,9 +235,13 @@ export default function App() {
     const heights = b64ToF32(p.heights);
     setProject(p);
     setOriginal(b64ToF32(p.originalHeights));
-    setHist({ stack: [{ heights, objects: p.objects || [], features: p.features || [] }], step: 0 });
+    const images = initialLayers(p);
+    setHist({ stack: [{ heights, objects: p.objects || [], features: p.features || [], images }], step: 0 });
+    setAlign(null);
+    // fresh from disk there is no undo history, so a stored picture no layer uses can go
+    pruneImages(p.id, images.filter((l) => l.file).map((l) => l.file!)).catch(() => {});
     setSettingsState({ ...DEFAULT_SETTINGS, ...p.settings, layers: { ...DEFAULT_SETTINGS.layers, ...(p.settings?.layers || {}) } });
-    setSel(null); setToolState('select'); setMeasure([]); setZoneDraft([]); setAnalysis({}); setDirty(false); setSaveState('saved');
+    setSel(null); setToolState('select'); setMeasure([]); setZoneDraft([]); setLineDraft([]); setAnalysis({}); setDirty(false); setSaveState('saved');
     setWaterState((w) => ({ ...w, rain: false, clearToken: w.clearToken + 1 }));
     setStart({ open: false });
     setSatellite(sat ?? null);
@@ -240,7 +261,7 @@ export default function App() {
     if (!project || !design) return null;
     let thumb = project.thumb ?? null;
     if (withThumb) { try { thumb = viewport.current?.screenshot(360, 'image/jpeg') || thumb; } catch { /* keep the old one */ } }
-    return { ...project, settings, heights: f32ToB64(design.heights), objects: design.objects, features: design.features, thumb };
+    return { ...project, settings, heights: f32ToB64(design.heights), objects: design.objects, features: design.features, imageLayers: design.images, thumb };
   }, [project, design, settings]);
 
   const save = useCallback(async (manual = false) => {
@@ -267,10 +288,11 @@ export default function App() {
     listProjects().then((ps) => { if (ps[0]) openById(ps[0].id).then(() => setStart({ open: false })); }).catch(() => {});
   }, []);
 
-  const onCreated = async (p: Project, sat: HTMLCanvasElement | null) => {
+  const onCreated = async (p: Project, sat: HTMLCanvasElement | null, own?: File | null) => {
     await openProject(p, sat);
     try { await saveProject(p); } catch (e: any) { say(`Could not save the new project: ${e.message}`); }
-    if (p.site.lat != null) say('Your land is loaded with its real slope. Start with the Analysis overlays to read it.');
+    if (own) setPendingImage(own);
+    else if (p.site.lat != null) say('Your land is loaded with its real slope. Start with the Analysis overlays to read it.');
   };
 
   // ---------------------------------------------------------------- what is shown: the design as built by a year
@@ -279,17 +301,59 @@ export default function App() {
   const shownObjects = useMemo(() => (design ? (phaseShown >= 3 ? design.objects : design.objects.filter(inPhase)) : []), [design?.objects, phaseShown]);
   const shownFeatures = useMemo(() => (design ? (phaseShown >= 3 ? design.features : design.features.filter(inPhase)) : []), [design?.features, phaseShown]);
 
+  // ---------------------------------------------------------------- pictures under the design
+  const images: ImageLayer[] = design?.images || [];
+  useEffect(() => {
+    if (!project) return;
+    for (const l of images) {
+      const f = l.file;
+      if (l.kind !== 'custom' || !f || f in imgEls || loadingImgs.current.has(f)) continue;
+      loadingImgs.current.add(f);
+      loadImage(imageUrl(project.id, f))
+        .then((img) => setImgEls((m) => ({ ...m, [f]: img })))
+        .catch(() => { setImgEls((m) => ({ ...m, [f]: 'error' })); say(`Could not load the picture "${l.name}".`); })
+        .finally(() => loadingImgs.current.delete(f));
+    }
+  }, [images, project?.id]);
+  /** One picture stretched over the whole site square, north up (null while it loads). */
+  const siteCanvas = useCallback((l: ImageLayer): HTMLCanvasElement | null => {
+    if (l.kind === 'satellite') return satellite;
+    const el = l.file ? imgEls[l.file] : undefined;
+    if (!el || el === 'error' || !l.corners || !site) return null;
+    const key = `${l.file}|${site.size}|${l.corners.flat().join(',')}`;
+    let c = warpCache.current.get(key);
+    if (!c) {
+      try { c = warpToSite(el, l.corners, site.size, TEX); } catch (e: any) { say(`Could not draw "${l.name}": ${e.message}`); return null; }
+      warpCache.current.set(key, c);
+    }
+    return c;
+  }, [satellite, imgEls, site?.size]);
+  /** The visible pictures, bottom to top. */
+  const groundImages = useCallback((skip?: string | null): GroundImage[] => {
+    const out: GroundImage[] = [];
+    for (const l of images) {
+      if (!l.visible || l.id === skip) continue;
+      const c = siteCanvas(l);
+      if (c) out.push({ img: c, opacity: l.opacity });
+    }
+    return out;
+  }, [images, siteCanvas]);
+
   // ---------------------------------------------------------------- map texture
   useEffect(() => {
     if (!grid) return;
     const t = window.setTimeout(() => {
       let a = analysis;
       if (settings.overlay === 'slope' || settings.overlay === 'aspect') { const s = slopeGrid(grid); a = { ...a, slope: s.slope, aspect: s.aspect }; }
-      composeMap(mapCanvas, grid, satellite, settings, a, shownFeatures, sel?.kind === 'feature' ? sel.id : null, site?.surroundings);
+      // the picture being lined up is drawn over everything by the 3D view instead
+      composeMap(mapCanvas, grid, groundImages(align?.id), settings, a, shownFeatures, sel?.kind === 'feature' ? sel.id : null, site?.surroundings);
+      // keep only the stretched pictures some layer still uses (each is 16 MB)
+      const live = new Set(images.filter((l) => l.corners).map((l) => `${l.file}|${site?.size}|${l.corners!.flat().join(',')}`));
+      for (const k of warpCache.current.keys()) if (!live.has(k)) warpCache.current.delete(k);
       setMapVersion((v) => v + 1);
     }, 20);
     return () => window.clearTimeout(t);
-  }, [grid, satellite, settings, analysis, shownFeatures, sel, site?.surroundings]);
+  }, [grid, groundImages, align?.id, settings, analysis, shownFeatures, sel, site?.surroundings]);
 
   // ---------------------------------------------------------------- the public maps: flood, wetlands, streams, soils, roads
   const loadSurroundings = useCallback(async (force = false) => {
@@ -315,13 +379,17 @@ export default function App() {
   useEffect(() => { if (retryTick) loadSurroundings(); }, [retryTick]);
   useEffect(() => { if (project?.site.lat != null && !project.site.surroundings) loadSurroundings(); }, [project?.id]);
 
+  // the project's plant packs decide which plants are offered everywhere
+  useEffect(() => { setEnabledPacks(settings.plantPacks); }, [settings.plantPacks]);
+  const SPECIES = useActiveSpecies();
+
   /** How well each plant suits this site, from the plant advisor (climate, humidity, soil). */
   const fitMap = useMemo(() => {
     const m: Record<string, 'good' | 'possible' | 'no'> = {};
     const sc0 = site?.lat != null && site.climate ? buildSiteClimate(site.climate, site.lat, site.overrides) : null;
     for (const sp of SPECIES) { try { m[sp.id] = sc0 ? advise(sp, sc0, null, sp.pz[0] ?? 2, site?.soil).status : zoneFit(sp, effectiveZone(site)).ok ? 'good' : 'no'; } catch { m[sp.id] = 'possible'; } }
     return m;
-  }, [site?.climate, site?.lat, site?.overrides, site?.soil]);
+  }, [site?.climate, site?.lat, site?.overrides, site?.soil, SPECIES]);
   const fit: FitFn = useCallback((id: string) => fitMap[id] ?? 'possible', [fitMap]);
   const presentIds = useMemo(() => (design?.objects || []).filter((o) => o.type === 'plant').map((o) => o.species || ''), [design?.objects]);
 
@@ -403,7 +471,163 @@ export default function App() {
     setSel(null);
   };
 
-  const countOf = (type: ObjectType) => objects.filter((o) => o.type === type).length + 1;
+  // ---------------------------------------------------------------- pictures: add, change, reorder, align, match
+  const updateImage = (id: string, p: Partial<ImageLayer>, key?: string) =>
+    commit((cur) => ({ images: (cur.images || []).map((l) => (l.id === id ? { ...l, ...p } : l)) }), key);
+  /** dir 1 moves it up the stack (drawn later, on top) */
+  const moveImage = (id: string, dir: 1 | -1) => commit((cur) => {
+    const list = [...(cur.images || [])], i = list.findIndex((l) => l.id === id), j = i + dir;
+    if (i < 0 || j < 0 || j >= list.length) return {};
+    [list[i], list[j]] = [list[j], list[i]];
+    return { images: list };
+  });
+  const deleteImage = (id: string) => {
+    if (align?.id === id) setAlign(null);
+    commit((cur) => ({ images: (cur.images || []).filter((l) => l.id !== id) }));
+    say('Picture removed. Undo brings it back.');
+  };
+  const startAlign = (id: string) => {
+    const l = images.find((x) => x.id === id);
+    if (!l?.corners) return;
+    if (l.locked) { say('That picture is locked. Unlock it to move it.'); return; }
+    keepLineDraft(false);
+    setToolState('select'); setSel(null); setMeasure([]); setZoneDraft([]); setWorkspace(null); setPermie(false); setAiPreview(null);
+    if (!l.visible) updateImage(id, { visible: true });
+    setAlign({ id, mode: align?.id === id ? align.mode : 'fit' });
+  };
+  const openMatch = (id: string) => {
+    const l = images.find((x) => x.id === id);
+    if (!l?.corners || !l.file) return;
+    if (l.locked) { say('That picture is locked. Unlock it to move it.'); return; }
+    if (!(imgEls[l.file] instanceof HTMLImageElement)) { say('That picture is still loading.'); return; }
+    setMatching(id);
+  };
+  const addImage = async (file: File) => {
+    if (!project || !site) return;
+    setBusy('reading your picture');
+    try {
+      const prep = await prepareUpload(file);
+      const name = `${uid().toLowerCase().replace(/[^a-z0-9-]/g, '')}.${prep.ext}`;
+      await uploadImage(project.id, name, prep.blob);
+      const url = URL.createObjectURL(prep.blob);
+      const img = await loadImage(url).finally(() => URL.revokeObjectURL(url));
+      setImgEls((m) => ({ ...m, [name]: img }));
+      const layer: ImageLayer = {
+        id: uid(), kind: 'custom', name: file.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'My picture', file: name, px: prep.px,
+        visible: true, opacity: 0.6, corners: fitToSite(prep.px, site.size),
+      };
+      commit((cur) => ({ images: [...(cur.images || []), layer] }));
+      keepLineDraft(false);
+      setToolState('select'); setSel(null); setMeasure([]); setZoneDraft([]); setWorkspace(null);
+      setAlign({ id: layer.id, mode: 'fit' });
+      setTab('layers'); setPanelOpen(false);
+      viewport.current?.setView('top');
+      say('Drag the picture to move it, the white corners to resize it, the amber dot to turn it. Or use Match points to line it up side by side.');
+    } catch (e: any) { say(`Could not add that picture: ${e.message}`); }
+    setBusy(null);
+  };
+  // a picture chosen with a new site arrives once the site is open
+  useEffect(() => { if (pendingImage && project && design && site) { const f = pendingImage; setPendingImage(null); addImage(f); } }, [pendingImage, project?.id, !!design]);
+  // undo can take away the picture being aligned
+  useEffect(() => { if (align && !images.some((l) => l.id === align.id && l.corners)) setAlign(null); }, [align, images]);
+
+  const alignLayer = align ? images.find((l) => l.id === align.id) : undefined;
+  const alignEl = alignLayer?.file ? imgEls[alignLayer.file] : undefined;
+  const alignCorners: Quad | null = alignLayer?.corners ?? null;
+  const alignView: AlignImage | null = useMemo(() => {
+    if (!align || !alignLayer || !alignCorners || !alignEl || alignEl === 'error') return null;
+    return { id: align.id, image: alignEl, corners: alignCorners, opacity: alignLayer.opacity, mode: align.mode };
+  }, [align, alignLayer, alignCorners, alignEl]);
+
+  // ---- the Match points window: the picture beside one other picture at a time
+  const matchLayer = matching ? images.find((l) => l.id === matching) : undefined;
+  const matchEl = matchLayer?.file ? imgEls[matchLayer.file] : undefined;
+  useEffect(() => { if (matching && !matchLayer) setMatching(null); }, [matching, matchLayer]);
+  const matchRefs = useMemo((): MatchRef[] => {
+    if (!matching || !grid || !site) return [];
+    // the other pictures, top of the stack first, the ones on show before the hidden ones
+    const others = [...images].reverse().filter((l) => l.id !== matching);
+    const refs: MatchRef[] = [];
+    for (const l of [...others.filter((l) => l.visible), ...others.filter((l) => !l.visible)]) {
+      const c = siteCanvas(l);
+      if (c) refs.push({ id: l.id, name: l.visible ? l.name : `${l.name} (hidden)`, canvas: c });
+    }
+    // and always the land itself: shaded relief, contours, zones, paths and the property line
+    const land = document.createElement('canvas');
+    land.width = land.height = TEX;
+    composeMap(land, grid, [], { ...settings, overlay: 'none', contours: true }, {}, shownFeatures, null, site.surroundings);
+    refs.push({ id: 'design', name: 'The land and the design (no picture)', canvas: land });
+    return refs;
+  }, [matching]);
+  const applyMatch = (corners: Quad, pairs: { px: [number, number]; map: [number, number] }[]) => {
+    if (!matching) return;
+    updateImage(matching, { corners, matches: pairs });
+    setMatching(null);
+    say(`Lined up from ${pairs.length} matched points. Undo takes it back.`);
+  };
+  const satThumb = useMemo(() => {
+    if (!satellite) return null;
+    const c = document.createElement('canvas'); c.width = c.height = 80;
+    c.getContext('2d')!.drawImage(satellite, 0, 0, 80, 80);
+    return c.toDataURL('image/jpeg', 0.8);
+  }, [satellite]);
+  const satLayer = images.find((l) => l.kind === 'satellite');
+  const satShown = !!satellite && !!satLayer?.visible;
+
+  // ---------------------------------------------------------------- copy and paste
+  // An in-app clipboard: one object or feature, pasted where the pointer is on the ground
+  // (or stepped 2 m along when the pointer is off the land). Each paste is one undo step.
+  const clipboard = useRef<{ kind: 'object'; item: SiteObject } | { kind: 'feature'; item: Feature } | null>(null);
+  const pasteStep = useRef(0);
+  const copyName = (n: string) => n.replace(/ copy$/, '') + ' copy';
+  const copySelection = (quiet = false) => {
+    if (selObject) clipboard.current = { kind: 'object', item: selObject };
+    else if (selFeature) {
+      if (selFeature.kind === 'boundary') { say('A site has one property line, so it cannot be copied.'); return false; }
+      if (selFeature.group === 'auto') { say('The measured sun and wind sectors follow the home, so they cannot be copied.'); return false; }
+      clipboard.current = { kind: 'feature', item: selFeature };
+    } else return false;
+    pasteStep.current = 0;
+    if (!quiet) say(`Copied ${clipboard.current.item.name}. Point at the ground and press ${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+'}V to paste.`);
+    return true;
+  };
+  const pasteClipboard = (atPointer = true) => {
+    const c = clipboard.current;
+    if (!c || !grid) return;
+    const half = grid.size / 2 - 0.3;
+    const clamp = (v: number) => Math.max(-half, Math.min(half, v));
+    const [ox, oy] = c.kind === 'object' ? [c.item.x, c.item.y] : centroid(c.item.points);
+    let dx: number, dy: number;
+    if (atPointer && hover) { dx = hover.x - ox; dy = hover.y - oy; }
+    else { pasteStep.current += 1; dx = 2 * pasteStep.current; dy = -2 * pasteStep.current; }
+    if (c.kind === 'object') {
+      const src = c.item;
+      const o: SiteObject = { ...src, id: uid(), name: copyName(src.name), x: clamp(src.x + dx), y: clamp(src.y + dy), events: [], status: src.status === 'existing' ? 'proposed' : src.status };
+      const patch: Partial<DesignState> = {};
+      if (o.type === 'pond') {
+        const dug = digPond(grid, o.x, o.y, o.radius ?? opts.pondR, o.depth ?? opts.pondDepth);
+        o.waterLevel = dug.level; patch.heights = dug.heights;
+      }
+      commit({ ...patch, objects: [...objects, o] });
+      setSel({ kind: 'object', id: o.id });
+    } else {
+      const src = c.item;
+      const f: Feature = { ...src, id: uid(), name: copyName(src.name), group: undefined, points: src.points.map(([x, y]) => [clamp(x + dx), clamp(y + dy)] as [number, number]) };
+      if (f.status === 'existing') f.status = 'proposed';
+      const patch: Partial<DesignState> = {};
+      if (f.kind === 'swale' || f.kind === 'berm') {
+        const r = applyEarthwork(grid, f.points, f.kind, { ...earthworkOpts(), ...(f.kind === 'swale' ? { swaleWidth: f.width ?? opts.swaleWidth, swaleDepth: f.depth ?? opts.swaleDepth } : { bermWidth: f.width ?? opts.bermWidth, bermHeight: f.height ?? opts.bermHeight }) });
+        if (r) patch.heights = r.heights;
+        if (f.kind === 'swale') say('Pasted the swale. Check it still follows the contour where it landed.');
+      }
+      commit({ ...patch, features: [...features, f] });
+      setSel({ kind: 'feature', id: f.id });
+    }
+    setToolState('select'); setTab('inspect');
+  };
+  const duplicateSelection = () => { if (copySelection(true)) pasteClipboard(false); };
+
+  const countOf =(type: ObjectType) => objects.filter((o) => o.type === type).length + 1;
 
   const placeObject = (type: ObjectType, x: number, y: number) => {
     if (!grid) return;
@@ -452,8 +676,59 @@ export default function App() {
     return out;
   };
 
-  const onStroke = (pts: [number, number][]) => {
-    if (tool === 'hedge') {
+  // ---------------------------------------------------------------- drawing lines and shapes
+  const straight = LINE_TOOLS.includes(tool) && (opts.lineMode[tool] ?? 'free') === 'straight';
+  const snapTol = Math.max(0.4, (site?.size ?? 100) / 100);
+  /** Where a clicked corner lands: onto a corner or side already drawn, or angle-locked with Shift. Alt places it freely. */
+  const placeCorner = (x: number, y: number, draft: Pt[], mods: Partial<Mods> = {}) => {
+    const last = draft[draft.length - 1];
+    if (mods.shift && last) return { point: lockAngle(last, [x, y]), kind: 'none' as const };
+    if (mods.alt) return { point: [x, y] as Pt, kind: 'none' as const };
+    return snapPoint([x, y], features, snapTol, { extra: draft });
+  };
+  const snapNode = (x: number, y: number, id: string, nodes: Pt[], i: number, mods: Mods): Pt => {
+    const f = features.find((g) => g.id === id);
+    if (!f || mods.alt) return [x, y];
+    const closed = editNodes(f).closed;
+    const prev = nodes[i - 1] ?? (closed ? nodes[nodes.length - 1] : nodes[i + 1]);
+    if (mods.shift && prev) return lockAngle(prev, [x, y]);
+    const live = features.map((g) => (g.id === id ? { ...g, points: storedPoints(g.kind, nodes, closed) } : g));
+    return snapPoint([x, y], live, snapTol, { skip: { id, node: i } }).point;
+  };
+  const editShape: EditShape | null = useMemo(() => {
+    const f = tool === 'select' && sel?.kind === 'feature' ? features.find((g) => g.id === sel.id) : undefined;
+    if (!f || !EDITABLE_KINDS.includes(f.kind) || f.group === 'auto') return null;
+    const visible = f.kind === 'fence' || f.kind === 'path' ? settings.layers.paths : f.kind === 'boundary' ? true : settings.layers.zones;
+    return visible ? { id: f.id, ...editNodes(f) } : null;
+  }, [tool, sel, features, settings.layers.paths, settings.layers.zones]);
+  const onEditNodes = (id: string, nodes: Pt[]) => {
+    commit({ features: features.map((f) => (f.id === id ? { ...f, points: storedPoints(f.kind, nodes, editNodes(f).closed) } : f)) });
+  };
+  const finishLine = (pts: Pt[], t: Tool = tool, select = true) => {
+    const loop = pts.length >= 4 && pts[0] === pts[pts.length - 1];
+    const clean = dedupe(loop ? pts.slice(0, -1) : pts, (site?.size ?? 100) / 400);
+    setLineDraft([]);
+    if (clean.length < 2) { say('Click at least two corners for a line.'); return; }
+    onStroke(loop && clean.length >= 3 ? [...clean, clean[0]] : clean, false, t, select);
+  };
+  /** Keeps the corners placed so far as a finished line; the side still following the pointer is dropped. */
+  const keepLineDraft = (select: boolean) => {
+    if (lineDraft.length >= 2) finishLine(lineDraft, draftTool.current, select);
+    else if (lineDraft.length) setLineDraft([]);
+  };
+  // another tool, Permie, a jump to Select or a switch to freehand all finish the line being drawn
+  useEffect(() => {
+    if (lineDraft.length && !(straight && tool === draftTool.current)) keepLineDraft(tool === 'select');
+  }, [tool, straight]);
+
+  const onStroke = (raw: [number, number][], freehand = true, t: Tool = tool, select = true) => {
+    let pts = raw;
+    if (freehand && (t === 'fence' || t === 'path')) {
+      // a hand-drawn line keeps its shape with far fewer corners, and its ends join what they touch
+      pts = simplify(raw, Math.max(0.08, (site?.size ?? 100) / 1500));
+      pts = pts.map((p, i) => (i === 0 || i === pts.length - 1 ? snapPoint(p, features, snapTol).point : p));
+    }
+    if (t === 'hedge') {
       const h = buildHedge(pts, siteZone, opts.hedgeTall || undefined, opts.hedgeLow || undefined, fit, presentIds, site);
       const added = plantsFrom(h.plants.slice(0, 300), 'hedgerow', objects);
       if (!added.length) { say('Draw a longer line for the hedgerow.'); return; }
@@ -461,23 +736,23 @@ export default function App() {
       say(`Hedgerow planted: ${added.length} plants${h.tall ? `, ${h.tall.name}` : ''}${h.low ? ` with ${h.low.name}` : ''}.`);
       return;
     }
-    if (tool === 'fence') {
+    if (t === 'fence') {
       const f: Feature = { id: uid(), kind: 'fence', name: `Fence ${features.filter((x) => x.kind === 'fence').length + 1}`, points: pts };
-      commit({ features: [...features, f] }); setSel({ kind: 'feature', id: f.id });
+      commit({ features: [...features, f] }); if (select) setSel({ kind: 'feature', id: f.id });
       return;
     }
-    if (tool === 'sector') {
+    if (t === 'sector') {
       const a = pts[0], b = pts[pts.length - 1];
       if (Math.hypot(b[0] - a[0], b[1] - a[1]) < (site?.size ?? 100) / 30) { say('Drag further out to set the direction.'); return; }
       const f: Feature = { id: uid(), kind: 'sector', sector: opts.sectorType, spread: opts.sectorSpread, name: SECTOR_STYLE[opts.sectorType].label, points: [a, b] };
-      commit({ features: [...features, f] }); setSel({ kind: 'feature', id: f.id });
+      commit({ features: [...features, f] }); if (select) setSel({ kind: 'feature', id: f.id });
       return;
     }
-    if (tool === 'path') {
+    if (t === 'path') {
       const f: Feature = { id: uid(), kind: 'path', name: `Path ${features.filter((x) => x.kind === 'path').length + 1}`, points: pts, width: opts.pathWidth };
       commit({ features: [...features, f] });
-    } else if (tool === 'berm' || tool === 'swale') {
-      addEarthwork(tool, pts, `${tool === 'berm' ? 'Berm' : 'Swale'} ${features.filter((x) => x.kind === tool).length + 1}`);
+    } else if (t === 'berm' || t === 'swale') {
+      addEarthwork(t, pts, `${t === 'berm' ? 'Berm' : 'Swale'} ${features.filter((x) => x.kind === t).length + 1}`);
     }
   };
 
@@ -648,13 +923,15 @@ export default function App() {
     say(`Planned ${added.length} ${sp.name}${added.length > 1 ? ' plants' : ''} at ${sm} m apart, to plant from ${when}.${added.length >= 200 ? ' Stopped at 200.' : ''}`);
   };
 
-  const onGroundClick = (x: number, y: number) => {
+  const onGroundClick = (x: number, y: number, e?: { shiftKey?: boolean; altKey?: boolean }) => {
     if (!grid || !site) return;
     if (tool === 'select') {
       const tol = Math.max(0.8, site.size / 150);
       const lines = features.filter((f) => (f.kind === 'path' && settings.layers.paths) || ((f.kind === 'swale' || f.kind === 'berm') && settings.layers.earthworks));
       const lines2 = features.filter((f) => (f.kind === 'fence' && settings.layers.paths) || (f.kind === 'keyline' && settings.layers.earthworks) || (f.kind === 'sector' && settings.layers.sectors));
-      const line = [...lines, ...lines2].find((f) => distanceToPolyline(x, y, f.points) <= Math.max(tol, (f.width ?? 1) / 2 + 0.3));
+      const ring = features.filter((f) => f.kind === 'boundary').map((f) => ({ ...f, points: [...f.points, f.points[0]] }));
+      const hit = [...lines, ...lines2, ...ring].find((f) => distanceToPolyline(x, y, f.points) <= Math.max(tol, (f.width ?? 1) / 2 + 0.3));
+      const line = hit && features.find((f) => f.id === hit.id);
       if (line) { setSel({ kind: 'feature', id: line.id }); setTab('inspect'); return; }
       const zones = settings.layers.zones ? features.filter((f) => (f.kind === 'zone' || f.kind === 'paddock') && pointInPolygon(x, y, f.points)).sort((a, b) => polygonArea(a.points) - polygonArea(b.points)) : [];
       if (zones[0]) setTab('inspect');
@@ -681,7 +958,17 @@ export default function App() {
     }
     if (tool === 'zone' || tool === 'paddock' || tool === 'boundary') {
       if (zoneDraft.length >= 3 && Math.hypot(x - zoneDraft[0][0], y - zoneDraft[0][1]) < site.size / 50) { finishZone(zoneDraft); return; }
-      setZoneDraft((z) => [...z, [x, y]]);
+      const c = placeCorner(x, y, zoneDraft, { shift: e?.shiftKey, alt: e?.altKey });
+      setZoneDraft((z) => [...z, c.point]);
+      return;
+    }
+    if (straight) {
+      const c = placeCorner(x, y, lineDraft, { shift: e?.shiftKey, alt: e?.altKey });
+      const first = lineDraft[0];
+      // clicking the first corner again closes a fence or path into a loop
+      if (lineDraft.length >= 2 && (tool === 'fence' || tool === 'path') && Math.hypot(c.point[0] - first[0], c.point[1] - first[1]) < snapTol * 0.5) { finishLine([...lineDraft, first]); return; }
+      if (!lineDraft.length) draftTool.current = tool;
+      setLineDraft((d) => [...d, c.point]);
       return;
     }
     if (tool === 'contour') {
@@ -711,10 +998,17 @@ export default function App() {
     if (tool === 'keyline') { const k = keylinePattern(grid, hover.x, hover.y, opts.keylineSpacing, opts.keylineCount, opts.swaleLength); return k.length ? k : null; }
     return null;
   }, [tool, hover, grid, opts.swaleLength, opts.keylineSpacing, opts.keylineCount]);
+  /** the corner the next click would place, snapped or angle-locked, while drawing lines and shapes */
+  const hoverCorner = useMemo(() => {
+    if (!hover || !(straight || tool === 'zone' || tool === 'paddock' || tool === 'boundary')) return null;
+    return placeCorner(hover.x, hover.y, straight ? lineDraft : zoneDraft, { shift: hover.shift, alt: hover.alt });
+  }, [hover, straight, tool, lineDraft, zoneDraft, features, snapTol]);
   const overlayLines = useMemo(() => {
     const l: OverlayLine[] = [];
     if (measure.length) l.push({ points: measure.length === 1 && hover ? [measure[0], [hover.x, hover.y]] : measure, color: '#fde047' });
-    if (zoneDraft.length) l.push({ points: hover ? [...zoneDraft, [hover.x, hover.y]] : zoneDraft, color: tool === 'paddock' ? '#d4a95c' : tool === 'boundary' ? '#f8fafc' : ZONE_COLORS[opts.zoneNumber] });
+    if (zoneDraft.length) l.push({ points: hoverCorner ? [...zoneDraft, hoverCorner.point] : zoneDraft, color: tool === 'paddock' ? '#d4a95c' : tool === 'boundary' ? '#f8fafc' : ZONE_COLORS[opts.zoneNumber] });
+    if (lineDraft.length) l.push({ points: hoverCorner ? [...lineDraft, hoverCorner.point] : lineDraft, color: ACTION_COLOR[tool] || '#fde68a' });
+    if (hoverCorner && hoverCorner.kind !== 'none') l.push({ points: circle(hoverCorner.point[0], hoverCorner.point[1], snapTol * 0.45), color: hoverCorner.kind === 'corner' ? '#ffffff' : '#fde68a', closed: true });
     if (contourPreview) for (const c of contourPreview) l.push({ points: c, color: '#38bdf8' });
     if (aiPreview && grid) for (const a of aiPreview) {
       const col = ACTION_COLOR[a.kind] || '#fff';
@@ -723,7 +1017,7 @@ export default function App() {
       else if (a.x != null && a.y != null) l.push({ points: circle(a.x, a.y, a.kind === 'pond' ? (a.size ?? 5) : a.kind === 'guild' ? 3 : a.kind === 'structure' ? 2.5 : 1.2), color: col });
     }
     return l;
-  }, [measure, zoneDraft, hover, contourPreview, opts.zoneNumber, aiPreview, grid, tool]);
+  }, [measure, zoneDraft, lineDraft, hoverCorner, hover, contourPreview, opts.zoneNumber, aiPreview, grid, tool, snapTol]);
 
   const measureResult = useMemo(() => {
     if (!grid || measure.length < 1) return null;
@@ -746,12 +1040,30 @@ export default function App() {
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(true); return; }
       if (typing) return;
+      if (matching) return; // the Match points window has its own keys
+      if (align) {
+        // lining up a picture: Esc and Enter finish, and nothing else gets deleted meanwhile
+        if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); setAlign(null); return; }
+        if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); return; }
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !window.getSelection()?.toString()) {
+        const k = e.key.toLowerCase();
+        if (k === 'c' && sel) { if (copySelection()) e.preventDefault(); return; }
+        if (k === 'x' && sel) { if (copySelection(true)) { e.preventDefault(); deleteSelection(); say('Cut. Point at the ground and paste it back where you want it.'); } return; }
+        if (k === 'v' && clipboard.current) { e.preventDefault(); pasteClipboard(); return; }
+        if (k === 'd' && sel) { e.preventDefault(); duplicateSelection(); return; }
+      }
       if (e.key === 'Escape' && guide) { setGuide(null); return; }
       if (e.key === 'Escape' && (workspace || permie || report !== null)) { setWorkspace(null); setPermie(false); setAiPreview(null); setReport(null); return; }
-      if (e.key === 'Escape') { setMeasure([]); setZoneDraft([]); setSel(null); return; }
+      if (e.key === 'Escape') { setMeasure([]); setZoneDraft([]); keepLineDraft(false); setSel(null); return; }
       if (e.key === 'Enter' && (tool === 'zone' || tool === 'paddock' || tool === 'boundary') && zoneDraft.length >= 3) { finishZone(zoneDraft); return; }
+      if (e.key === 'Enter' && straight && lineDraft.length >= 2) { finishLine(lineDraft); return; }
+      if (e.key === 'Backspace' && lineDraft.length) { e.preventDefault(); setLineDraft((d) => d.slice(0, -1)); return; }
+      if (e.key === 'Backspace' && zoneDraft.length) { e.preventDefault(); setZoneDraft((d) => d.slice(0, -1)); return; }
+      // while drawing corners, Backspace only ever takes corners back: one press too many never deletes the line just drawn
+      if (e.key === 'Backspace' && (straight || tool === 'zone' || tool === 'paddock' || tool === 'boundary')) { e.preventDefault(); return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && sel) { e.preventDefault(); deleteSelection(); return; }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const t = TOOLS.find((x) => x.key === e.key.toLowerCase());
@@ -762,7 +1074,12 @@ export default function App() {
   });
 
   // ---------------------------------------------------------------- exports
-  const exportJson = () => { const p = buildProjectJson(false); if (p) download(`${p.id}.permascape.json`, new Blob([JSON.stringify(p)], { type: 'application/json' })); };
+  const exportJson = async () => {
+    const p = buildProjectJson(false);
+    if (!p) return;
+    // the pictures travel inside the file, so it opens complete on another Mac
+    try { const full = await embedImages(p); download(`${p.id}.permascape.json`, new Blob([JSON.stringify(full)], { type: 'application/json' })); } catch (e: any) { say(`Export failed: ${e.message}`); }
+  };
   const exportPng = () => { const d = viewport.current?.screenshot(); if (d) fetch(d).then((r) => r.blob()).then((b) => download(`${project?.id}.png`, b)); };
   const exportGlb = async () => {
     try { say('Building the 3D model file'); download(`${project?.id}.glb`, await viewport.current!.exportGLB()); } catch (e: any) { say(`Export failed: ${e.message}`); }
@@ -781,8 +1098,9 @@ export default function App() {
       if (!p.site || !p.heights || !p.originalHeights) throw new Error('not a Permascape project file');
       p.id = slugId(p.name || 'imported');
       p.version = 1;
-      await saveProject(p);
-      await openProject(p);
+      const clean = await unpackImages(p);
+      await saveProject(clean);
+      await openProject(clean);
       say(`Imported "${p.name}"`);
     } catch (e: any) { say(`Import failed: ${e.message}`); }
   };
@@ -790,6 +1108,7 @@ export default function App() {
     const p = buildProjectJson(true);
     if (!p) return;
     const copy = { ...p, id: slugId(p.name + ' copy'), name: p.name + ' (copy)', created: new Date().toISOString() };
+    try { await copyImages(p.id, copy.id, p.imageLayers); } catch (e: any) { say(`Could not copy the pictures: ${e.message}`); return; }
     await saveProject(copy);
     setProject(copy); setDirty(false); setSaveState('saved');
     say(`Saved as "${copy.name}"`);
@@ -885,7 +1204,7 @@ export default function App() {
     if (!grid || !site || !project) return '';
     const ground = document.createElement('canvas');
     ground.width = ground.height = TEX;
-    composeMap(ground, grid, satellite, { ...settings, overlay: 'none', layers: { ...settings.layers, sectors: false } }, {}, shownFeatures, null, site.surroundings);
+    composeMap(ground, grid, groundImages(null), { ...settings, overlay: 'none', layers: { ...settings.layers, sectors: false } }, {}, shownFeatures, null, site.surroundings);
     const c = drawPlan(ground, site, shownObjects, shownFeatures, settings.units, {
       title: project.name, address: site.address, client: project.brief?.client, designer: profile.designer, business: profile.business, contact: profile.contact,
       date: new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }),
@@ -999,6 +1318,7 @@ export default function App() {
   // ---------------------------------------------------------------- Permie, the AI designer
   const buildAiContext = () => {
     if (!site || !grid || !stats) return {};
+    const SPECIES = activeSpecies();
     const statusOf: Record<string, string> = {};
     if (siteClimate) for (const sp of SPECIES) { try { statusOf[sp.id] = advise(sp, siteClimate, null, sp.pz[0] ?? 2, site.soil).status; } catch { /* skip */ } }
     // no climate data (the service was busy): say so, never call every plant "good"
@@ -1096,7 +1416,9 @@ export default function App() {
   const units = settings.units;
 
   // read-only snapshot for the end-to-end test
-  (window as any).__ps = { project: project?.id, objects, features, step: hist.step, sel, tool, saveState, dirty, overlay: settings.overlay, analysis: { flow: !!analysis.flow, sun: !!analysis.sun }, busy };
+  (window as any).__ps = { project: project?.id, objects, features, step: hist.step, sel, tool, saveState, dirty, overlay: settings.overlay, analysis: { flow: !!analysis.flow, sun: !!analysis.sun }, busy,
+    images: images.map((l) => ({ id: l.id, kind: l.kind, name: l.name, visible: l.visible, opacity: l.opacity, corners: l.corners, matches: l.matches?.length ?? 0, locked: !!l.locked, loaded: l.file ? imgEls[l.file] instanceof HTMLImageElement : true })),
+    align: align ? { id: align.id, mode: align.mode } : null, matching };
 
   const NAV: { id: Workspace | null; label: string; icon: any }[] = [
     { id: 'brief', label: 'Brief', icon: ClipboardList }, { id: null, label: 'Design', icon: MapIcon }, { id: 'plants', label: 'Plants', icon: BookOpen }, { id: 'calendar', label: 'Calendar', icon: CalendarDays },
@@ -1184,7 +1506,7 @@ export default function App() {
             { label: 'From the south', onClick: () => viewport.current?.setView('south') },
             { label: 'From the north', onClick: () => viewport.current?.setView('north') },
             { divider: true, label: '' },
-            { label: 'Satellite photo', checked: settings.satellite, onClick: () => setSettings({ satellite: !settings.satellite }) },
+            { label: 'Satellite photo', checked: !!satLayer?.visible, disabled: !satellite || !satLayer, onClick: () => satLayer && updateImage(satLayer.id, { visible: !satLayer.visible }) },
             { label: 'Contour lines', checked: settings.contours, onClick: () => setSettings({ contours: !settings.contours }) },
             { label: 'Sectors', checked: settings.layers.sectors, onClick: () => setSettings({ layers: { ...settings.layers, sectors: !settings.layers.sectors } }) },
             { label: 'Measuring grid', checked: settings.grid, onClick: () => setSettings({ grid: !settings.grid }) },
@@ -1212,21 +1534,31 @@ export default function App() {
               onHeightsCommit={(h) => commit({ heights: h })}
               onSelectObject={(id) => { setSel({ kind: 'object', id }); setTab('inspect'); }}
               onGroundClick={onGroundClick}
-              onGroundDoubleClick={() => { if ((tool === 'zone' || tool === 'paddock' || tool === 'boundary') && zoneDraft.length >= 3) finishZone(zoneDraft); }}
+              onGroundDoubleClick={() => { if ((tool === 'zone' || tool === 'paddock' || tool === 'boundary') && zoneDraft.length >= 3) finishZone(zoneDraft); else if (straight && lineDraft.length >= 2) finishLine(lineDraft); }}
               onStroke={onStroke}
+              straight={straight} edit={editShape} onEditNodes={onEditNodes} snapNode={snapNode}
               onHover={setHover}
               onMoveObject={(id, x, y) => commit({ objects: objects.map((o) => (o.id === id ? { ...o, x, y } : o)) })}
               onFlattenPick={(h) => { setOpts({ flattenHeight: +h.toFixed(2) }); say(`Flatten height set to ${fmtLen(site!.base + h, units)}`); }}
+              align={alignView} onAlign={(q) => align && updateImage(align.id, { corners: q })}
             />
           )}
           {!project && !start.open && <div className="absolute inset-0 flex items-center justify-center text-zinc-500">No project open.</div>}
           {project && <Toolbar tool={tool} onTool={setTool} />}
+          {align && alignLayer && alignCorners && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 no-print">
+              <AlignBar layer={alignLayer} corners={alignCorners} mode={align.mode} units={units}
+                onMode={(m) => setAlign({ ...align, mode: m })}
+                onCorners={(q) => updateImage(align.id, { corners: q })} onSquareUp={() => alignLayer.px && updateImage(align.id, { corners: squareUp(alignLayer.corners!, alignLayer.px) })}
+                onMatch={() => openMatch(align.id)} onDone={() => setAlign(null)} />
+            </div>
+          )}
 
           <div className="absolute top-3 left-[88px] space-y-2 pointer-events-none no-print max-w-sm">
-            {project && (
+            {project && !align && (
               <div className="glass px-3.5 py-2 rounded-xl text-xs text-zinc-200 shadow-glass flex items-center gap-2" data-hint>
                 {(() => { const t = TOOLS.find((x) => x.id === tool); return t ? <t.icon size={14} className="text-emerald-300 shrink-0" /> : null; })()}
-                <span><b className="font-semibold text-zinc-50">{TOOLS.find((x) => x.id === tool)?.name}.</b> {TOOL_HINTS[tool] || `Click to place: ${typeName(tool)}`}</span>
+                <span><b className="font-semibold text-zinc-50">{TOOLS.find((x) => x.id === tool)?.name}.</b> {straight ? 'Click each corner. New lines snap onto the corners and sides already drawn.' : TOOL_HINTS[tool] || `Click to place: ${typeName(tool)}`}</span>
               </div>
             )}
             {hoverInfo && (
@@ -1241,7 +1573,13 @@ export default function App() {
                 <div>{measureResult.dh >= 0 ? 'Rises' : 'Falls'} {fmtLen(Math.abs(measureResult.dh), units, 2)}, grade {Math.abs(measureResult.grade).toFixed(1)}%</div>
               </div>
             )}
-            {zoneDraft.length > 0 && <div className="glass px-3 py-1.5 rounded-xl text-xs text-zinc-200 inline-block">{zoneDraft.length} corners. Double-click or Enter to finish.</div>}
+            {zoneDraft.length > 0 && <div className="glass px-3 py-1.5 rounded-xl text-xs text-zinc-200 inline-block">{zoneDraft.length} corners. Double-click or Enter to finish. Backspace takes the last corner back.</div>}
+            {lineDraft.length > 0 && (
+              <div className="glass px-3 py-1.5 rounded-xl text-xs text-zinc-200 inline-block" data-line-draft>
+                <b className="font-semibold text-zinc-50">{fmtLen(polylineLength(hoverCorner ? [...lineDraft, hoverCorner.point] : lineDraft), units)}</b>, {lineDraft.length} {lineDraft.length === 1 ? 'corner' : 'corners'}.
+                {' '}Double-click, Enter, Esc or another tool finishes it{tool === 'fence' || tool === 'path' ? '; click the first corner to close a loop' : ''}. Backspace takes the last corner back, Shift locks the angle to 15° steps, Alt stops snapping.
+              </div>
+            )}
             {aiPreview && <div className="glass px-3 py-1.5 rounded-xl text-xs text-emerald-100 inline-flex items-center gap-1.5"><Sparkles size={12} /> Previewing Permie's proposal. Nothing is added until you press Add.</div>}
           </div>
           {(loading || busy) && (
@@ -1250,7 +1588,7 @@ export default function App() {
           {toast && <div className="absolute bottom-24 left-1/2 -translate-x-1/2 glass px-4 py-2.5 rounded-2xl text-[13px] text-zinc-50 shadow-glass no-print z-40 animate-rise max-w-xl text-center" data-toast>{toast}</div>}
           {site && (
             <div className="absolute bottom-1 right-3 text-[9.5px] text-white/50 pointer-events-none no-print">
-              {site.lat != null ? 'Imagery © Esri, Maxar, Earthstar Geographics · Elevation USGS 3DEP / AWS Terrain Tiles · © OpenStreetMap' : 'Sandbox'}
+              {site.lat != null ? `${satShown ? 'Imagery © Esri, Maxar, Earthstar Geographics · ' : ''}Elevation USGS 3DEP / AWS Terrain Tiles · © OpenStreetMap` : 'Sandbox'}
             </div>
           )}
 
@@ -1274,7 +1612,7 @@ export default function App() {
             </div>
           )}
 
-          {workspace === 'plants' && site && <PlantLibrary sc={siteClimate} site={site} onClose={() => setWorkspace(null)} onUse={usePlantFromLibrary} />}
+          {workspace === 'plants' && site && <PlantLibrary sc={siteClimate} site={site} packs={enabledPacks()} onPacks={(ids) => setSettings({ plantPacks: ids })} onClose={() => setWorkspace(null)} onUse={usePlantFromLibrary} />}
           {workspace === 'brief' && project && <BriefSheet brief={project.brief || {}} goals={project.goals || []} aiAvailable={aiAvailable}
             onChange={(b: Brief) => { setProject((p) => (p ? { ...p, brief: b } : p)); setDirty(true); }} onGoals={(g) => { setProject((p) => (p ? { ...p, goals: g } : p)); setDirty(true); }}
             onClose={() => setWorkspace(null)} onDesign={() => openPermie({ mode: 'design' })} />}
@@ -1313,9 +1651,9 @@ export default function App() {
                 {tab === 'inspect' && (
                   <>
                     {selObject && <ObjectPanel sc={siteClimate} o={selObject} onChange={(p) => updateObject(selObject.id, p)} onDelete={deleteSelection} catchment={catchment} issues={issuesFor(selObject.id)}
-                      onDuplicate={() => { const c = { ...selObject, id: uid(), name: selObject.name + ' copy', x: selObject.x + 2, y: selObject.y - 2, events: [] }; commit({ objects: [...objects, c] }); setSel({ kind: 'object', id: c.id }); }}
+                      onDuplicate={duplicateSelection}
                       site={site} units={units} ctx={modelCtx} viewDay={viewDay} />}
-                    {selFeature && <FeaturePanel f={selFeature} onChange={(p) => updateFeature(selFeature.id, p)} onDelete={deleteSelection} units={units} onGuide={selFeature.kind === 'zone' ? () => setGuide(selFeature.id) : undefined} hasClimate={!!siteClimate} />}
+                    {selFeature && <FeaturePanel f={selFeature} onChange={(p) => updateFeature(selFeature.id, p)} onDelete={deleteSelection} onDuplicate={selFeature.kind === 'boundary' || selFeature.group === 'auto' ? undefined : duplicateSelection} units={units} onGuide={selFeature.kind === 'zone' ? () => setGuide(selFeature.id) : undefined} hasClimate={!!siteClimate} />}
                     <ToolPanel tool={tool} o={opts} set={setOpts} water={water} setWater={setWater} units={units} site={site} grid={grid} fit={fit} present={presentIds} onImportBoundary={() => boundaryInput.current?.click()} />
                     {!selObject && !selFeature && tool === 'select' && (
                       <>
@@ -1376,19 +1714,28 @@ export default function App() {
                 {tab === 'site' && <SitePanel site={site} units={units} stats={stats} onResurvey={site.lat != null ? refreshSiteData : undefined} sc={siteClimate} onEditClimate={site.lat != null ? () => setClimateEdit(true) : undefined}
                   surroundings={site.lat != null ? <ExistingConditions site={site} units={units} reading={reading} onLoad={() => loadSurroundings(true)} onImportBuildings={importMappedBuildings} onBoundary={() => setTool('boundary')} hasBoundary={features.some((f) => f.kind === 'boundary')} onSoilMap={() => { setSettings({ overlay: 'soil' }); setTab('analyze'); }} /> : null} />}
                 {tab === 'tasks' && <TasksPanel objects={objects} ctx={modelCtx} viewDay={viewDay} sc={siteClimate} watch={watch} onToggle={toggleTask} onSelect={(id) => { setToolState('select'); setSel({ kind: objects.some((o) => o.id === id) ? 'object' : 'feature', id }); setTab('inspect'); }} />}
-                {tab === 'layers' && <LayersPanel s={settings} set={setSettings} counts={layerCounts} hasSatellite={!!satellite}
-                  onClearAll={() => { commit({ objects: [], features: [] }); setSel(null); say('Cleared. The shaped ground stays, and Undo brings everything back.'); }} />}
+                {tab === 'layers' && (
+                  <>
+                    <ImageLayersPanel layers={images} projectId={project.id} hasSatellite={!!satellite} satThumb={satThumb} realSite={site.lat != null} aligning={align?.id ?? null}
+                      onAdd={addImage} onChange={updateImage} onMove={moveImage} onDelete={deleteImage} onAlign={(id) => (align?.id === id ? setAlign(null) : startAlign(id))} onMatch={openMatch} />
+                    <LayersPanel s={settings} set={setSettings} counts={layerCounts}
+                      onClearAll={() => { commit({ objects: [], features: [] }); setSel(null); say('Cleared. The shaped ground stays, and Undo brings everything back.'); }} />
+                  </>
+                )}
               </>
             )}
           </div>
         </aside>
       </div>
 
+      {matchLayer && matchEl instanceof HTMLImageElement && site && (
+        <MatchPoints layer={matchLayer} image={matchEl} refs={matchRefs} siteSize={site.size} onApply={applyMatch} onClose={() => setMatching(null)} />
+      )}
       {start.open && <StartDialog key={start.query || 'start'} canClose={!!project} initialQuery={start.query} onClose={() => setStart({ open: false })} onOpenProject={openById} onCreated={onCreated} />}
       {guideZone && site && <ZoneGuide zone={guideZone} site={site} sc={siteClimate} zc={zoneCond[guideZone.id] ?? null} measuring={measuring} units={units} viewDate={viewDate} wild={wild}
         onZone={(z) => updateFeature(guideZone.id, { zone: z, name: ZONE_NAMES[z], color: undefined })} onPlace={placeFromGuide} onClose={() => setGuide(null)} onSiteSettings={() => setClimateEdit(true)} />}
       {climateEdit && site && <ClimateEdit site={site} onClose={() => setClimateEdit(false)} onSave={(o) => { setProject((p) => (p ? { ...p, site: { ...p.site, overrides: o } } : p)); setDirty(true); setClimateEdit(false); say('Your zone and frost dates now drive every planting date.'); }} />}
-      {report !== null && project && site && stats && <Report sc={siteClimate} name={project.name} site={site} objects={shownObjects} features={shownFeatures} stats={stats} units={units} image={report} plan={planImg} onClose={() => setReport(null)}
+      {report !== null && project && site && stats && <Report sc={siteClimate} satellite={satShown} name={project.name} site={site} objects={shownObjects} features={shownFeatures} stats={stats} units={units} image={report} plan={planImg} onClose={() => setReport(null)}
         brief={project.brief} goals={project.goals} prices={project.prices} water={project.water} profile={profile} proposal={project.proposal} slopeAt={slopeAt} wetAt={wetAt}
         onProposal={(t) => { setProject((p) => (p ? { ...p, proposal: t } : p)); setDirty(true); }}
         onDraft={aiAvailable === false ? undefined : async () => { const r = await askPermie({ mode: 'proposal', context: buildAiContext(), question: profile.designer ? `Sign it from ${profile.designer}${profile.business ? ` of ${profile.business}` : ''}.` : '' }); setProject((p) => (p ? { ...p, proposal: r.answer } : p)); setDirty(true); }} />}
@@ -1434,10 +1781,9 @@ function ClimateEdit({ site, onClose, onSave }: { site: Project['site']; onClose
         <p className="text-zinc-400">The guide works from climate data in cells about 10 km across{c?.zoneOfficial ? ' and the official USDA zone for your ZIP code' : ''}. If you know better for your exact spot (a frost pocket, a warm wall, your own records or a local extension office), set it here and every planting date follows.</p>
         <div>
           <label className="block text-xs text-zinc-500 mb-1 uppercase tracking-wider">Hardiness zone</label>
-          <select value={zone} onChange={(e) => setZone(e.target.value)} className={inputCls}>
-            <option value="">Use {c?.zoneOfficial ? `the USDA map (${c.zoneOfficial.label})` : `the estimate (${c?.zone?.label ?? '?'})`}</option>
-            {zones.map((z) => <option key={z} value={z}>{z}</option>)}
-          </select>
+          <SearchSelect value={zone} onChange={setZone} placeholder="Search zones, e.g. 7b" data-pick="hardiness-zone"
+            pinned={[{ value: '', label: `Use ${c?.zoneOfficial ? `the USDA map (${c.zoneOfficial.label})` : `the estimate (${c?.zone?.label ?? '?'})`}` }]}
+            options={zones.map((z) => ({ value: z, label: z }))} />
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>

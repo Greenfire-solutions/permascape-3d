@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Search, MapPin, Loader2, CheckCircle2, AlertTriangle, XCircle, Circle, Trash2, FolderOpen, Box, Sprout } from 'lucide-react';
+import { Search, MapPin, Loader2, CheckCircle2, AlertTriangle, XCircle, Circle, Trash2, FolderOpen, Box, Sprout, ImagePlus, X } from 'lucide-react';
 import { geocode, reverseGeocode, GeoResult, listProjects, ProjectSummary, deleteProject, fetchImagery } from '../lib/api';
 import { buildSiteProject, blankProject, SITE_STEPS, Step } from '../lib/siteLoader';
 import type { Project } from '../lib/types';
@@ -10,7 +10,8 @@ interface Props {
   canClose: boolean;
   onClose: () => void;
   onOpenProject: (id: string) => void;
-  onCreated: (p: Project, satellite: HTMLCanvasElement | null) => void;
+  /** own: a picture of the land (drone photo, plan, sketch) to lay over it once it opens */
+  onCreated: (p: Project, satellite: HTMLCanvasElement | null, own?: File | null) => void;
   initialQuery?: string;
 }
 
@@ -25,6 +26,7 @@ export default function StartDialog({ canClose, onClose, onOpenProject, onCreate
   const [name, setName] = useState('');
   const [steps, setSteps] = useState<Step[] | null>(null);
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
+  const [own, setOwn] = useState<File | null>(null);
 
   const refresh = () => listProjects().then(setProjects).catch(() => setProjects([]));
   useEffect(() => { refresh(); }, []);
@@ -77,7 +79,7 @@ export default function StartDialog({ canClose, onClose, onOpenProject, onCreate
         sat = await fetchImagery(pick.lat, pick.lon, size, (f) => mark('imagery', 'run', `${Math.round(f * 100)}%`));
         mark('imagery', 'ok', 'Esri World Imagery');
       } catch (e: any) { mark('imagery', 'warn', `Not available: ${e.message}`); }
-      onCreated(project, sat);
+      onCreated(project, sat, own);
     } catch (e: any) {
       setError(`Could not build the site: ${e.message}`);
     }
@@ -159,6 +161,15 @@ export default function StartDialog({ canClose, onClose, onOpenProject, onCreate
                 </div>
               </div>
               <div className="text-xs text-zinc-500">Terrain cell: {(size / n).toFixed(1)} m. In the US the slope comes from USGS lidar at 1 m; elsewhere from global terrain data.</div>
+              <div className="flex items-center gap-2 text-xs" data-own-image>
+                {own ? (
+                  <span className="flex items-center gap-2 text-zinc-200 min-w-0"><ImagePlus size={14} className="text-emerald-400 shrink-0" /><span className="truncate">{own.name}</span> will be laid over the land to line up.
+                    <button onClick={() => setOwn(null)} title="Leave it out" className="text-zinc-500 hover:text-zinc-200"><X size={13} /></button></span>
+                ) : (
+                  <label className="flex items-center gap-2 text-zinc-400 hover:text-emerald-300 cursor-pointer"><ImagePlus size={14} /> Add your own picture of the land too (drone photo, plan, sketch), optional
+                    <input type="file" accept="image/*" className="hidden" onChange={(e) => { setOwn(e.target.files?.[0] ?? null); e.target.value = ''; }} /></label>
+                )}
+              </div>
               <div className="flex gap-2">
                 <Btn kind="primary" onClick={build} className="flex-1 py-2 text-sm">Build this site</Btn>
                 <Btn onClick={() => { setPick(null); }} className="py-2">Back</Btn>

@@ -15,13 +15,22 @@ the built-in AI designer, can draw a whole first design or answer questions abou
 - **Design** (the 3D land). Tool rail on the left, grouped the way a designer works:
   Select, Water, Shape, Plan, Plants, Build. Each group opens a labelled flyout with a
   keyboard key for the common tools (V, M, C, K, W, Z, S, F, P, G, H, B).
+  Copy and paste anything you select (Ctrl or ⌘ C, X, V): the copy lands where you point
+  on the ground, and a pasted pond or swale digs itself in. Ctrl or ⌘ D duplicates in place.
 - **Inspector** on the right with tabs: Inspect (the selection, tool options, a step-by-step
   card that carries the live review score and its top warnings, and the design summary),
   Analyze (overlays including the soil map, sectors, wind rose), Site (land, climate, soil,
   existing conditions), Tasks (the season watch, this month's jobs grouped by plant kind, the
-  journal), Layers (including "show the design as built by year 1, 2 or 3").
-- **Plants**: the 206-plant library, each judged against your climate, with search, layer and
+  journal), Layers (your own pictures under the design, and "show the design as built by
+  year 1, 2 or 3").
+- **Plants**: the 209-plant core library, each judged against your climate, with search, layer and
   function filters, the planting calendar for your land, and one-press Plant, Guild or Hedgerow.
+  **Plant packs** add more and are switched on per project (Plant library, "Plant packs"):
+  European trees, European hedgerow and wild shrubs, and common garden ornamentals, so trees
+  and hedges already on the land can be drawn as they are. A new project starts with the packs
+  of its region switched on. Only switched-on plants are offered in the pickers, the zone guide,
+  guild and hedgerow suggestions and to Permie; a plant already on the design keeps working
+  when its pack is switched off. Packs live in `src/lib/packs/`.
 - **Calendar**: the next twelve months of jobs from every plant and bed (formative pruning,
   tree guards, spillway walks), and a harvest calendar.
 - **Water**: month-by-month water budget. Reference evaporation by the FAO-56 Hargreaves method
@@ -133,6 +142,35 @@ Projects are JSON files in `data/projects`.
   with a wind rose by season.
 - **Fence** (F) with post count, **Paddock** with animals, head count, the area they need and
   rest days for rotation.
+- **Straight lines or freehand**: fences (straight by default), paths, hedgerows, berms and
+  freehand swales can be drawn corner by corner. Corners snap onto the corners and sides of
+  fences, paths, zones, paddocks and the property line, so a new fence starts exactly where the
+  last one ends or tees into its side. Click the first corner again to close a fence or path
+  into a loop. Shift locks the angle to 15° steps, Alt places a corner without snapping,
+  Backspace takes the last corner back. Esc or picking another tool keeps the corners placed
+  so far as a finished line.
+- **Edit corners**: select a fence, path, zone, paddock or the property line to drag its
+  corners, pull a new corner out of the amber dot on any side, and double-click (or Alt-click) a
+  corner to remove it. Each edit is one undo step.
+- **Your own pictures under the design** (Layers tab, or when building a new site): lay a drone
+  photo, a scanned plan or a hand sketch over the land, in place of or on top of the satellite
+  photo. The pictures are a stack (the satellite photo is one of them): reorder, hide, fade,
+  lock or remove each one. Zones, paths and contours always stay above the pictures, in the 3D
+  view, the plan drawing and the report. **Align** draws the picture over everything: drag
+  inside it to move it, the white corners to resize it (or, with **Pull corners**, to move each
+  corner on its own and straighten a photo taken at an angle), the amber dot to turn it (Shift
+  for 15° steps), or type the turn and width. **Match points** opens your picture side by side
+  with the map: the map side shows one other picture at a time (the satellite photo, another of
+  your pictures, or the bare land with the design), switched from a list. Both sides zoom and
+  pan. Click a spot on one side and the same spot on the other, in either order; each pair
+  gets a number and colour, and any point can be dragged to fine-tune it. Two pairs line it up
+  keeping its shape; with "Allow perspective", three pairs may also skew it and four or more
+  straighten a photo taken at an angle. "Show the fit" lays the result on the map side, with
+  how well the points agree; the matched points are kept, so matching can be picked up again. Pictures are reduced to
+  4096 pixels across and stored beside the project in `projects/<id>.images/`; they travel
+  inside an exported project file and with Save as a copy. Every change is one undo step. A
+  picture is drawn into the same 2048 pixel ground texture as everything else (about 10 cm
+  per pixel on a 200 m site), and the part outside the site square is not shown.
 
 ## The professional layer (third build)
 
@@ -187,8 +225,8 @@ measured wind, everything already placed, and the plant ids that grow here.
 
 ## Zone plant guide
 
-Draw a zone (0 to 5) and the guide opens on its own. It judges all 206 plants in
-`src/lib/library.ts` against this site and this zone, and gives dates for this exact place:
+Draw a zone (0 to 5) and the guide opens on its own. It judges every switched-on plant
+(`src/lib/library.ts` and the packs in `src/lib/packs/`) against this site and this zone, and gives dates for this exact place:
 
 - **Climate model** (`server/geo.mjs`, `src/lib/advisor.ts`): frost dates with a safe date
   (9 years in 10), winter chill hours, summer heat and growing degree days, wet seasons and the

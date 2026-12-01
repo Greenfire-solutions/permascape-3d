@@ -179,6 +179,7 @@ export interface Settings {
   exaggeration: number;
   overlay: Overlay;
   overlayOpacity: number;
+  /** older projects only: the satellite photo's switch and opacity now live in its image layer */
   satellite: boolean;
   imageOpacity: number;
   contours: boolean;
@@ -187,14 +188,38 @@ export interface Settings {
   units: 'metric' | 'imperial';
   layers: Record<LayerId, boolean>;
   phaseShown?: number; // show the design as built up to this year (3 shows everything)
+  /** plant packs switched on (the core library is always on); older projects have none */
+  plantPacks?: string[];
 }
 
 export type LayerId = 'plants' | 'structures' | 'gardens' | 'water' | 'paths' | 'zones' | 'earthworks' | 'sectors' | 'existing' | 'hazards';
+
+/**
+ * A picture laid flat on the ground under the design: the satellite photo, or your own drone
+ * photo, scanned plan or sketch. Layers are kept bottom to top.
+ */
+export interface ImageLayer {
+  id: string;
+  kind: 'satellite' | 'custom';
+  name: string;
+  visible: boolean;
+  opacity: number; // 0 to 1
+  /** custom: the stored file, served from the project's image folder */
+  file?: string;
+  /** custom: the stored image's size in pixels, width then height */
+  px?: [number, number];
+  /** custom: where the image's top-left, top-right, bottom-right and bottom-left corners sit, in local metres */
+  corners?: [[number, number], [number, number], [number, number], [number, number]];
+  /** custom: the points last matched by hand, picture pixels to local metres, so matching can be picked up again */
+  matches?: { px: [number, number]; map: [number, number] }[];
+  locked?: boolean;
+}
 
 export interface DesignState {
   heights: Float32Array;
   objects: SiteObject[];
   features: Feature[];
+  images?: ImageLayer[];
 }
 
 export interface Project {
@@ -216,6 +241,10 @@ export interface Project {
   prices?: Record<string, number>;
   proposal?: string;
   water?: WaterUse;
+  /** pictures under the design, bottom to top (older projects have none: the satellite photo is assumed) */
+  imageLayers?: ImageLayer[];
+  /** only in an exported project file: the custom images themselves, as data URLs by file name */
+  imageData?: Record<string, string>;
 }
 
 export interface AiAction {
