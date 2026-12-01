@@ -60,7 +60,7 @@ interface Props {
   selectedId: string | null;
   layers: Record<LayerId, boolean>;
   tool: Tool;
-  brush: { size: number; strength: number; flattenHeight: number };
+  brush: { size: number; strength: number; flattenHeight: number; fixed: boolean; amount: number };
   sun: { azimuth: number; altitude: number };
   water: WaterSettings;
   showGrid: boolean;
@@ -228,6 +228,8 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
     };
 
     let sculpting: Float32Array | null = null;
+    /** where the last brush dab landed, so a fast drag can fill the gap to the next one */
+    let lastDab: [number, number] | null = null;
     let stroke: [number, number][] | null = null;
     let pouring = false;
     let drag: { id: string; group: THREE.Group; x: number; y: number; moved: boolean; sx: number; sy: number } | null = null;
@@ -239,12 +241,18 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
       P.push({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r, vx: 0, vy: 0, age: 0, pooled: false });
     };
 
-    const applyBrush = (x: number, y: number) => {
+    /** one stamp of the brush; the mesh is refreshed by applyBrush once all stamps are in */
+    const dab = (x: number, y: number) => {
       const p = propsRef.current, g = p.grid, h = sculpting!;
       const n = g.n, w = n + 1, cs = g.size / n, R = p.brush.size;
       const c0 = Math.max(0, Math.floor((x - R + g.size / 2) / cs)), c1 = Math.min(n, Math.ceil((x + R + g.size / 2) / cs));
       const r0 = Math.max(0, Math.floor((g.size / 2 - y - R) / cs)), r1 = Math.min(n, Math.ceil((g.size / 2 - y + R) / cs));
       const delta = (p.brush.strength / 100) * 0.5;
+      // fixed height: the ground under the brush centre, as it was before the stroke, plus or minus
+      // the amount; the bowl falls off to the edge and repeated passes never dig or pile past it
+      const orig = g.heights;
+      const centre = heightAt(g, x, y), fixed = p.brush.fixed && (p.tool === 'raise' || p.tool === 'lower') && Number.isFinite(centre);
+      const target = fixed ? centre + (p.tool === 'raise' ? p.brush.amount : -p.brush.amount) : 0;
       let avg = 0, cnt = 0;
       if (p.tool === 'smooth') {
         for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
@@ -259,13 +267,29 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
         const f = Math.cos((d / R) * Math.PI / 2);
         const i = r * w + c;
         let v = h[i];
-        if (p.tool === 'raise') v += delta * f;
+        if (fixed) {
+          const want = orig[i] + (target - orig[i]) * f;
+          v = p.tool === 'raise' ? Math.max(v, want) : Math.min(v, want);
+        } else if (p.tool === 'raise') v += delta * f;
         else if (p.tool === 'lower') v -= delta * f;
         else if (p.tool === 'flatten') v += (p.brush.flattenHeight - v) * Math.min(1, delta * f);
         else if (p.tool === 'smooth') v += (avg - v) * Math.min(1, delta * f);
         h[i] = v;
         pos[i * 3 + 2] = v * p.exaggeration;
       }
+    };
+    /** Brush to (x, y). Pointer events arrive far apart when the mouse moves fast, so the gap from
+     * the last dab is filled with dabs a quarter of the brush apart; otherwise a quick stroke
+     * leaves a row of separate pits instead of one even trench. */
+    const applyBrush = (x: number, y: number) => {
+      const g = propsRef.current.grid, R = propsRef.current.brush.size;
+      const spacing = Math.max(g.size / g.n, R / 4);
+      if (lastDab) {
+        const [lx, ly] = lastDab, steps = Math.min(500, Math.ceil(Math.hypot(x - lx, y - ly) / spacing));
+        for (let k = 1; k < steps; k++) dab(lx + ((x - lx) * k) / steps, ly + ((y - ly) * k) / steps);
+      }
+      dab(x, y);
+      lastDab = [x, y];
       terrain.geometry.attributes.position.needsUpdate = true;
       terrain.geometry.computeVertexNormals();
     };
@@ -474,6 +498,7 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
       if (SCULPT_TOOLS.includes(p.tool)) {
         if (p.tool === 'flatten' && (e.shiftKey || e.altKey)) { p.onFlattenPick(heightAt(p.grid, gp.x, gp.y)); return; }
         sculpting = new Float32Array(p.grid.heights);
+        lastDab = null;
         applyBrush(gp.x, gp.y);
       } else if (STROKE_TOOLS.includes(p.tool) && !(p.straight && LINE_TOOLS.includes(p.tool))) {
         stroke = [[gp.x, gp.y]];
@@ -563,7 +588,7 @@ const Viewport3D = forwardRef<ViewportHandle, Props>((props, ref) => {
         if (drag.moved) p.onMoveObject(drag.id, drag.x, drag.y);
         drag = null;
       }
-      if (sculpting) { const h = sculpting; sculpting = null; p.onHeightsCommit(h); }
+      if (sculpting) { const h = sculpting; sculpting = null; lastDab = null; p.onHeightsCommit(h); }
       if (stroke) {
         const s = stroke; stroke = null;
         strokeLine.geometry.dispose(); strokeLine.geometry = new THREE.BufferGeometry();

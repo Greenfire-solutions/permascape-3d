@@ -1536,7 +1536,7 @@ export default function App() {
               ref={viewport}
               grid={grid} exaggeration={settings.exaggeration} mapCanvas={mapCanvas} mapVersion={mapVersion}
               objects={shownObjects} modelCtx={modelCtx} selectedId={sel?.kind === 'object' ? sel.id : null} layers={settings.layers}
-              tool={tool} brush={{ size: opts.brushSize, strength: opts.brushStrength, flattenHeight: opts.flattenHeight }}
+              tool={tool} brush={{ size: opts.brushSize, strength: opts.brushStrength, flattenHeight: opts.flattenHeight, fixed: opts.brushFixed, amount: opts.brushAmount }}
               sun={sun} water={water} showGrid={settings.grid} overlayLines={overlayLines}
               onHeightsCommit={(h) => commit({ heights: h })}
               onSelectObject={(id) => { setSel({ kind: 'object', id }); setTab('inspect'); }}

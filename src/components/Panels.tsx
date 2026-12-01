@@ -29,6 +29,8 @@ import { money, currency } from '../lib/money';
 
 export interface ToolOpts {
   brushSize: number; brushStrength: number; flattenHeight: number;
+  /** raise and lower: build or dig to a set height at the brush centre instead of by strength */
+  brushFixed: boolean; brushAmount: number;
   bermWidth: number; bermHeight: number; swaleWidth: number; swaleDepth: number; withBerm: boolean; swaleLength: number;
   pathWidth: number; zoneNumber: number; species: string;
   guildTree: string; hedgeTall: string; hedgeLow: string; sectorType: SectorType; sectorSpread: number;
@@ -39,7 +41,7 @@ export interface ToolOpts {
 }
 
 export const DEFAULT_TOOL_OPTS: ToolOpts = {
-  brushSize: 8, brushStrength: 40, flattenHeight: 0,
+  brushSize: 8, brushStrength: 40, flattenHeight: 0, brushFixed: false, brushAmount: 0.5,
   bermWidth: 2, bermHeight: 0.6, swaleWidth: 1.2, swaleDepth: 0.5, withBerm: true, swaleLength: 40,
   pathWidth: 1.5, zoneNumber: 1, species: 'apple',
   guildTree: 'apple', hedgeTall: '', hedgeLow: '', sectorType: 'wind', sectorSpread: 50, keylineSpacing: 8, keylineCount: 4, paddockAnimal: 'chickens', paddockHead: 6,
@@ -86,7 +88,18 @@ export function ToolPanel({ tool, o, set, water, setWater, units, site, grid, fi
   if (['raise', 'lower', 'smooth', 'flatten'].includes(tool)) return (
     <SidebarPanel title="Terrain brush" icon={MountainSnow}>
       <Slider label="Size" value={o.brushSize} min={1} max={maxBrush} onChange={(v) => set({ brushSize: v })} display={L(o.brushSize)} />
-      <Slider label="Strength" value={o.brushStrength} min={1} max={100} onChange={(v) => set({ brushStrength: v })} display={`${o.brushStrength}%`} />
+      {(tool === 'raise' || tool === 'lower') && (
+        <Segmented value={o.brushFixed ? 'fixed' : 'strength'} onChange={(m) => set({ brushFixed: m === 'fixed' })}
+          options={[{ id: 'strength', label: 'Strength', title: 'Each pass adds a little more' }, { id: 'fixed', label: tool === 'raise' ? 'Fixed height' : 'Fixed depth', title: 'Build or dig to a set amount' }]} />
+      )}
+      {(tool === 'raise' || tool === 'lower') && o.brushFixed ? (
+        <>
+          <Slider label={tool === 'raise' ? 'Height' : 'Depth'} value={o.brushAmount} min={0.05} max={5} step={0.05} onChange={(v) => set({ brushAmount: v })} display={L(o.brushAmount)} />
+          <p className="text-xs text-zinc-500">{tool === 'raise' ? 'Raises' : 'Digs'} the centre of the brush exactly this much {tool === 'raise' ? 'above' : 'below'} the ground there, easing out to the edge. Going over the same spot again does not {tool === 'raise' ? 'pile it higher' : 'dig it deeper'}.</p>
+        </>
+      ) : (
+        <Slider label="Strength" value={o.brushStrength} min={1} max={100} onChange={(v) => set({ brushStrength: v })} display={`${o.brushStrength}%`} />
+      )}
       {tool === 'flatten' && (
         <div className="pt-2 border-t border-zinc-800 space-y-2">
           <Slider label="Target height" value={o.flattenHeight} min={-10} max={Math.ceil(50)} step={0.1} onChange={(v) => set({ flattenHeight: v })}

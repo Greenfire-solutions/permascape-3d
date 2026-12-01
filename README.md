@@ -103,7 +103,8 @@ Projects are JSON files in `data/projects`.
 
 ## What it does
 
-- **Tools:** select and drag, measure (distance, rise, grade), raise, lower, smooth, flatten
+- **Tools:** select and drag, measure (distance, rise, grade), raise and lower (by strength, or to a fixed height or
+  depth measured from the ground at the brush centre), smooth, flatten
   (shift-click copies a height), swale on contour (follows the exact level line), freehand
   swale (spoil berm always goes downhill), berm, pond (digs a bowl that fills to its rim),
   zones 0 to 5, paths, 45 plant species, garden beds, buildings, greenhouse, tank, compost,
