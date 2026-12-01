@@ -14,7 +14,8 @@ the built-in AI designer, can draw a whole first design or answer questions abou
   details (name, business, contact) are kept once and printed on every plan and report.
 - **Design** (the 3D land). Tool rail on the left, grouped the way a designer works:
   Select, Water, Shape, Plan, Plants, Build. Each group opens a labelled flyout with a
-  keyboard key for the common tools (V, M, C, K, W, Z, S, F, P, G, H, B).
+  keyboard key for the common tools (V, M, C, K, W, Z, S, F, P, G, H, B). Space also
+  goes back to Select from any other tool.
   Copy and paste anything you select (Ctrl or ⌘ C, X, V): the copy lands where you point
   on the ground, and a pasted pond or swale digs itself in. Ctrl or ⌘ D duplicates in place.
 - **Inspector** on the right with tabs: Inspect (the selection, tool options, a step-by-step

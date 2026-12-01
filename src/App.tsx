@@ -1070,6 +1070,9 @@ export default function App() {
       if (e.key === 'Backspace' && (straight || tool === 'zone' || tool === 'paddock' || tool === 'boundary')) { e.preventDefault(); return; }
       if ((e.key === 'Delete' || e.key === 'Backspace') && sel) { e.preventDefault(); if (selLocked) say(lockedMsg); else deleteSelection(); return; }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Space is a second key for Select (besides V), only while the map itself is in front;
+      // preventDefault so a focused button is not pressed too
+      if (e.key === ' ' && !workspace && !permie && report === null && !guide) { e.preventDefault(); if (!e.repeat && tool !== 'select') setTool('select'); return; }
       const t = TOOLS.find((x) => x.key === e.key.toLowerCase());
       if (t) setTool(t.id);
     };
